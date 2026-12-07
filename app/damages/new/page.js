@@ -1,0 +1,30 @@
+import pool from '@/lib/db'
+import Nav from '@/components/Nav'
+import Link from 'next/link'
+import Flash from '@/components/Flash'
+import DamageForm from '@/components/DamageForm'
+import { requireSession } from '@/lib/action-utils'
+
+export default async function NewDamagePage({ searchParams }) {
+  const session = await requireSession()
+  const sp = await searchParams
+
+  const assets = await pool.query('SELECT id, asset_code, name, condition FROM assets ORDER BY name')
+  const defaultAssetId = sp?.asset || sp?.asset_id || ''
+
+  return (
+    <div className="min-h-screen bg-[#F4F9FC] lg:pl-64">
+      <Nav user={session.user} />
+      <main className="max-w-2xl mx-auto px-4 sm:px-6 pt-16 pb-8 lg:py-8">
+        <div className="flex justify-between items-center mb-6">
+          <h1 className="text-2xl font-bold text-brand-navy">Laporkan Kerusakan</h1>
+          <Link href="/damages" className="text-brand-blue hover:underline">← Kembali</Link>
+        </div>
+
+        <Flash error={sp?.error} success={sp?.success} />
+
+        <DamageForm assets={assets.rows} defaultAssetId={defaultAssetId} />
+      </main>
+    </div>
+  )
+}

@@ -1,0 +1,189 @@
+'use server'
+
+import { redirect } from 'next/navigation'
+import { revalidatePath } from 'next/cache'
+import pool from '@/lib/db'
+import crypto from 'crypto'
+import { requireRole, formToObject, flash, errorMessage } from '@/lib/action-utils'
+import { assetSchema } from '@/lib/validation'
+import { auditLog } from '@/lib/audit'
+
+const WRITE_ROLES = ['admin', 'laboran']
+
+function assetValues(data) {
+  return [
+    data.asset_code,
+    data.name,
+    data.category_id ?? null,
+    data.location_id ?? null,
+    data.brand ?? null,
+    data.model ?? null,
+    data.serial_number ?? null,
+    data.specifications ?? null,
+    data.acquisition_date ?? null,
+    data.acquisition_cost ?? 0,
+    data.residual_value ?? 0,
+    data.useful_life_years ?? 5,
+    data.condition ?? 'baik',
+    data.notes ?? null,
+  ]
+}
+
+export async function createAsset(formData) {
+  const session = await requireRole(WRITE_ROLES)
+
+  const parsed = assetSchema.safeParse(formToObject(formData))
+  if (!parsed.success) {
+    redirect(flash('/assets/new', 'error', errorMessage(parsed.error)))
+  }
+
+  const data = parsed.data
+  const qrToken = `QR-${data.asset_code}-${crypto.randomBytes(4).toString('hex')}`
+  const isAvailable = ['baik', 'rusak_ringan'].includes(data.condition ?? 'baik')
+
+  let error = null
+  try {
+    await pool.query(
+      `INSERT INTO assets (asset_code, name, category_id, location_id, brand, model,
+        serial_number, specifications, acquisition_date, acquisition_cost, residual_value,
+        useful_life_years, condition, notes, qr_token, is_available)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+      [...assetValues(data), qrToken, isAvailable]
+    )
+  } catch (err) {
+    error = errorMessage(err)
+  }
+
+  if (error) redirect(flash('/assets/new', 'error', error))
+
+  revalidatePath('/assets')
+  revalidatePath('/dashboard')
+  await auditLog({
+    userId: session.user.id,
+    action: 'create',
+    entity: 'asset',
+    entityId: data.asset_code,
+    newValues: { name: data.name, condition: data.condition, location_id: data.location_id },
+  })
+  redirect(flash('/assets', 'success', 'Aset berhasil ditambahkan.'))
+}
+
+export async function updateAsset(id, formData) {
+  const session = await requireRole(WRITE_ROLES)
+
+  const parsed = assetSchema.safeParse(formToObject(formData))
+  if (!parsed.success) {
+    redirect(flash(`/assets/${id}/edit`, 'error', errorMessage(parsed.error)))
+  }
+
+  const data = parsed.data
+  let error = null
+  const client = await pool.connect()
+
+  try {
+    await client.query('BEGIN')
+
+    const current = await client.query('SELECT * FROM assets WHERE id = $1', [id])
+    if (!current.rows[0]) {
+      error = 'Aset tidak ditemukan.'
+    } else {
+      const oldLocationId = current.rows[0].location_id
+
+      await client.query(
+        `UPDATE assets SET asset_code = $1, name = $2, category_id = $3, location_id = $4,
+           brand = $5, model = $6, serial_number = $7, specifications = $8,
+           acquisition_date = $9, acquisition_cost = $10, residual_value = $11,
+           useful_life_years = $12, condition = $13, notes = $14,
+           is_available = CASE
+             WHEN $13 IN ('rusak_berat', 'hilang', 'dihapuskan') THEN FALSE
+             WHEN EXISTS (
+               SELECT 1 FROM loans l
+               WHERE l.asset_id = $15 AND l.status IN ('diajukan', 'disetujui', 'dipinjam', 'terlambat')
+             ) THEN FALSE
+             ELSE TRUE
+           END,
+           updated_at = NOW()
+         WHERE id = $15`,
+        [...assetValues(data), id]
+      )
+
+      if ((data.location_id ?? null) !== oldLocationId) {
+        await client.query(
+          `INSERT INTO asset_location_history (asset_id, from_location_id, to_location_id, moved_by, reason)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [id, oldLocationId, data.location_id ?? null, session.user.id, 'Perubahan lokasi melalui edit aset']
+        )
+      }
+    }
+  } catch (err) {
+    error = errorMessage(err)
+  }
+
+  if (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    client.release()
+    redirect(flash(`/assets/${id}/edit`, 'error', error))
+  }
+
+  await client.query('COMMIT')
+  client.release()
+
+  await auditLog({
+    userId: session.user.id,
+    action: 'update',
+    entity: 'asset',
+    entityId: id,
+    oldValues: current.rows[0],
+    newValues: { ...data, location_id: data.location_id ?? null },
+  })
+
+  revalidatePath('/assets')
+  revalidatePath(`/assets/${id}`)
+  redirect(flash(`/assets/${id}`, 'success', 'Aset berhasil diperbarui.'))
+}
+
+export async function deleteAsset(id) {
+  const session = await requireRole(['admin'])
+
+  let error = null
+  try {
+    const history = await pool.query(
+      `SELECT
+         (SELECT COUNT(*) FROM loans WHERE asset_id = $1) AS loans,
+         (SELECT COUNT(*) FROM damages WHERE asset_id = $1) AS damages,
+         (SELECT COUNT(*) FROM maintenances WHERE asset_id = $1) AS maintenances`,
+      [id]
+    )
+
+    const row = history.rows[0]
+    const hasHistory =
+      parseInt(row.loans) > 0 || parseInt(row.damages) > 0 || parseInt(row.maintenances) > 0
+
+    if (hasHistory) {
+      error =
+        'Aset memiliki riwayat peminjaman/kerusakan/pemeliharaan sehingga tidak boleh dihapus. ' +
+        'Ubah kondisi aset menjadi "Dihapuskan" untuk mengarsipkannya.'
+    } else {
+      const asset = await pool.query('SELECT * FROM assets WHERE id = $1', [id])
+      const result = await pool.query('DELETE FROM assets WHERE id = $1', [id])
+      if (result.rowCount === 0) error = 'Aset tidak ditemukan.'
+      else {
+        await auditLog({
+          userId: session.user.id,
+          action: 'delete',
+          entity: 'asset',
+          entityId: id,
+          oldValues: asset.rows[0] ?? null,
+        })
+      }
+    }
+  } catch (err) {
+    error = errorMessage(err)
+  }
+
+  if (error) redirect(flash(`/assets/${id}`, 'error', error))
+
+  revalidatePath('/assets')
+  revalidatePath('/dashboard')
+  redirect(flash('/assets', 'success', 'Aset berhasil dihapus.'))
+}
