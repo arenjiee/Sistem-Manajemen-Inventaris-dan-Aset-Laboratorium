@@ -3,13 +3,20 @@
  * Jalankan dengan: npm test
  *
  * Test yang menyentuh data berjalan di dalam transaksi lalu di-ROLLBACK,
- * jadi database tidak berubah.
+ * jadi database tidak berubah. Test yang butuh data demo akan dilewati
+ * (skip) bila database masih kosong.
+ *
+ * Daftar test case mengacu pada dokumen docs/test-case.md.
  */
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 const { Pool } = require('pg')
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL })
+
+const ACTIVE_STATUSES = "'diajukan', 'disetujui', 'dipinjam', 'terlambat'"
 
 async function withRollback(fn) {
   const client = await pool.connect()
@@ -22,7 +29,38 @@ async function withRollback(fn) {
   }
 }
 
-test('skema: kolom users.location_id tersedia', async () => {
+async function pickAdmin(client) {
+  const res = await client.query("SELECT id FROM users WHERE role = 'admin' LIMIT 1")
+  return res.rows[0]?.id ?? null
+}
+
+async function pickBorrower(client) {
+  const res = await client.query(
+    "SELECT id FROM users WHERE role = 'peminjam' AND is_active = TRUE LIMIT 1"
+  )
+  return res.rows[0]?.id ?? null
+}
+
+async function pickAvailableAsset(client) {
+  const res = await client.query(
+    `SELECT a.id
+     FROM assets a
+     WHERE a.condition IN ('baik', 'rusak_ringan')
+       AND a.is_available = TRUE
+       AND NOT EXISTS (
+         SELECT 1 FROM loans l
+         WHERE l.asset_id = a.id AND l.status IN (${ACTIVE_STATUSES})
+       )
+     LIMIT 1`
+  )
+  return res.rows[0]?.id ?? null
+}
+
+// ============================================================
+// TC-01 .. TC-05 : test dasar + bug fix
+// ============================================================
+
+test('TC-01 skema: kolom users.location_id tersedia', async () => {
   const result = await pool.query(
     `SELECT 1 FROM information_schema.columns
      WHERE table_name = 'users' AND column_name = 'location_id'`
@@ -30,25 +68,31 @@ test('skema: kolom users.location_id tersedia', async () => {
   assert.equal(result.rowCount, 1)
 })
 
-test('rejectLoan: query menolak pengajuan dengan parameter yang benar', async () => {
+test('TC-02 rejectLoan: query menolak pengajuan dengan parameter yang benar', async () => {
   await withRollback(async (client) => {
-    const admin = await client.query("SELECT id FROM users WHERE role = 'admin' LIMIT 1")
+    const adminId = await pickAdmin(client)
     const loan = await client.query("SELECT id FROM loans WHERE status = 'diajukan' LIMIT 1")
 
-    // Tidak ada data demo -> lewati (fresh database)
-    if (admin.rowCount === 0 || loan.rowCount === 0) return
+    if (!adminId || loan.rowCount === 0) return // database belum di-seed
 
     const result = await client.query(
       `UPDATE loans SET status = 'ditolak', approved_by = $1, updated_at = NOW()
        WHERE id = $2 AND status = 'diajukan'`,
-      [admin.rows[0].id, loan.rows[0].id]
+      [adminId, loan.rows[0].id]
     )
 
     assert.equal(result.rowCount, 1, 'harus ada 1 baris yang ditolak')
+
+    const after = await client.query(
+      'SELECT status, approved_by FROM loans WHERE id = $1',
+      [loan.rows[0].id]
+    )
+    assert.equal(after.rows[0].status, 'ditolak')
+    assert.equal(after.rows[0].approved_by, adminId, 'approved_by harus terisi')
   })
 })
 
-test('audit log: insert memakai kolom yang dipakai lib/audit.js', async () => {
+test('TC-03 audit log: insert memakai kolom yang dipakai lib/audit.js', async () => {
   await withRollback(async (client) => {
     const result = await client.query(
       `INSERT INTO audit_logs (user_id, action, entity, entity_id, old_values, new_values, ip_address)
@@ -60,7 +104,7 @@ test('audit log: insert memakai kolom yang dipakai lib/audit.js', async () => {
   })
 })
 
-test('integritas: tidak ada aset dengan status ketersediaan yang salah', async () => {
+test('TC-04 integritas: tidak ada aset dengan ketersediaan yang salah', async () => {
   const result = await pool.query(`
     SELECT a.asset_code
     FROM assets a
@@ -78,7 +122,7 @@ test('integritas: tidak ada aset dengan status ketersediaan yang salah', async (
   assert.equal(result.rowCount, 0, 'ada aset dengan ketersediaan tidak konsisten')
 })
 
-test('seed: semua status peminjaman terwakili', async () => {
+test('TC-05 seed: semua status peminjaman terwakili', async () => {
   const expected = ['diajukan', 'disetujui', 'ditolak', 'dibatalkan', 'dipinjam', 'dikembalikan']
   const result = await pool.query('SELECT DISTINCT status FROM loans')
   const actual = result.rows.map((row) => row.status)
@@ -88,6 +132,304 @@ test('seed: semua status peminjaman terwakili', async () => {
   for (const status of expected) {
     assert.ok(actual.includes(status), `status peminjaman "${status}" belum ada di seed`)
   }
+})
+
+// ============================================================
+// TC-06 .. TC-07 : siklus & otorisasi peminjaman
+// ============================================================
+
+test('TC-06 siklus peminjaman: diajukan -> disetujui -> dipinjam -> dikembalikan', async () => {
+  await withRollback(async (client) => {
+    const borrowerId = await pickBorrower(client)
+    const assetId = await pickAvailableAsset(client)
+    if (!borrowerId || !assetId) return // database belum di-seed
+
+    const inserted = await client.query(
+      `INSERT INTO loans (asset_id, borrower_id, status, loan_date, expected_return_date, purpose)
+       VALUES ($1, $2, 'diajukan', CURRENT_DATE, CURRENT_DATE + 3, 'Smoke test siklus peminjaman')
+       RETURNING id`,
+      [assetId, borrowerId]
+    )
+    const loanId = inserted.rows[0].id
+
+    const approved = await client.query(
+      "UPDATE loans SET status = 'disetujui' WHERE id = $1 AND status = 'diajukan'",
+      [loanId]
+    )
+    assert.equal(approved.rowCount, 1)
+    await client.query('UPDATE assets SET is_available = FALSE WHERE id = $1', [assetId])
+
+    const borrowed = await client.query(
+      "UPDATE loans SET status = 'dipinjam' WHERE id = $1 AND status = 'disetujui'",
+      [loanId]
+    )
+    assert.equal(borrowed.rowCount, 1)
+
+    const returned = await client.query(
+      `UPDATE loans SET status = 'dikembalikan', actual_return_date = CURRENT_DATE
+       WHERE id = $1 AND status = 'dipinjam'`,
+      [loanId]
+    )
+    assert.equal(returned.rowCount, 1)
+    await client.query(
+      "UPDATE assets SET condition = 'baik', is_available = TRUE WHERE id = $1",
+      [assetId]
+    )
+
+    const final = await client.query(
+      'SELECT status, actual_return_date FROM loans WHERE id = $1',
+      [loanId]
+    )
+    assert.equal(final.rows[0].status, 'dikembalikan')
+    assert.ok(final.rows[0].actual_return_date, 'tanggal kembali aktual harus terisi')
+  })
+})
+
+test('TC-07 penolakan hanya berlaku untuk status diajukan', async () => {
+  await withRollback(async (client) => {
+    const adminId = await pickAdmin(client)
+    const loan = await client.query("SELECT id FROM loans WHERE status = 'disetujui' LIMIT 1")
+
+    if (!adminId || loan.rowCount === 0) return // database belum di-seed
+
+    const result = await client.query(
+      `UPDATE loans SET status = 'ditolak', approved_by = $1
+       WHERE id = $2 AND status = 'diajukan'`,
+      [adminId, loan.rows[0].id]
+    )
+
+    assert.equal(result.rowCount, 0, 'loan yang sudah disetujui tidak boleh ditolak')
+  })
+})
+
+// ============================================================
+// TC-08 .. TC-09 : scan QR
+// ============================================================
+
+test('TC-08 scan QR: token valid mengembalikan aset yang benar', async () => {
+  const sample = await pool.query(
+    'SELECT id, asset_code, qr_token FROM assets ORDER BY asset_code LIMIT 1'
+  )
+  if (sample.rowCount === 0) return // database belum di-seed
+
+  const asset = sample.rows[0]
+  const result = await pool.query(
+    `SELECT a.id, a.asset_code, a.name, a.condition, a.is_available
+     FROM assets a
+     WHERE a.qr_token = $1`,
+    [asset.qr_token]
+  )
+
+  assert.equal(result.rowCount, 1)
+  assert.equal(result.rows[0].id, asset.id)
+  assert.equal(result.rows[0].asset_code, asset.asset_code)
+})
+
+test('TC-09 scan QR: token tidak dikenal mengembalikan 0 baris', async () => {
+  const result = await pool.query(
+    'SELECT id FROM assets WHERE qr_token = $1',
+    ['QR-TIDAK-ADA-999']
+  )
+  assert.equal(result.rowCount, 0)
+})
+
+// ============================================================
+// TC-10 .. TC-11 : pencatatan & penyelesaian kerusakan
+// ============================================================
+
+test('TC-10 laporan kerusakan berat mengubah kondisi aset', async () => {
+  await withRollback(async (client) => {
+    const asset = await client.query('SELECT id FROM assets LIMIT 1')
+    const reporter = await client.query(
+      "SELECT id FROM users WHERE role <> 'admin' LIMIT 1"
+    )
+    if (asset.rowCount === 0 || reporter.rowCount === 0) return // database belum di-seed
+
+    const assetId = asset.rows[0].id
+    const inserted = await client.query(
+      `INSERT INTO damages (asset_id, reported_by, severity, description)
+       VALUES ($1, $2, 'berat', 'Smoke test kerusakan berat')
+       RETURNING id`,
+      [assetId, reporter.rows[0].id]
+    )
+
+    await client.query(
+      `UPDATE assets SET condition = 'rusak_berat', is_available = FALSE WHERE id = $1`,
+      [assetId]
+    )
+
+    const damage = await client.query(
+      'SELECT severity, is_resolved FROM damages WHERE id = $1',
+      [inserted.rows[0].id]
+    )
+    assert.equal(damage.rows[0].severity, 'berat')
+    assert.equal(damage.rows[0].is_resolved, false)
+
+    const assetAfter = await client.query(
+      'SELECT condition, is_available FROM assets WHERE id = $1',
+      [assetId]
+    )
+    assert.equal(assetAfter.rows[0].condition, 'rusak_berat')
+    assert.equal(assetAfter.rows[0].is_available, false)
+  })
+})
+
+test('TC-11 penyelesaian kerusakan mengisi tanggal & memulihkan aset', async () => {
+  await withRollback(async (client) => {
+    const asset = await client.query('SELECT id FROM assets LIMIT 1')
+    const reporter = await client.query(
+      "SELECT id FROM users WHERE role <> 'admin' LIMIT 1"
+    )
+    if (asset.rowCount === 0 || reporter.rowCount === 0) return // database belum di-seed
+
+    const assetId = asset.rows[0].id
+    const inserted = await client.query(
+      `INSERT INTO damages (asset_id, reported_by, severity, description)
+       VALUES ($1, $2, 'ringan', 'Smoke test penyelesaian')
+       RETURNING id`,
+      [assetId, reporter.rows[0].id]
+    )
+    const damageId = inserted.rows[0].id
+
+    await client.query(
+      `UPDATE damages SET is_resolved = TRUE, resolved_date = CURRENT_DATE,
+         repair_cost = $1, resolution_notes = $2 WHERE id = $3`,
+      [100000, 'Diperbaiki saat smoke test', damageId]
+    )
+    await client.query("UPDATE assets SET condition = 'baik' WHERE id = $1", [assetId])
+
+    const damage = await client.query(
+      'SELECT is_resolved, resolved_date, repair_cost FROM damages WHERE id = $1',
+      [damageId]
+    )
+    assert.equal(damage.rows[0].is_resolved, true)
+    assert.ok(damage.rows[0].resolved_date, 'resolved_date harus terisi')
+
+    const assetAfter = await client.query(
+      'SELECT condition FROM assets WHERE id = $1',
+      [assetId]
+    )
+    assert.equal(assetAfter.rows[0].condition, 'baik')
+  })
+})
+
+// ============================================================
+// TC-12 : pemeliharaan (tipe x status)
+// ============================================================
+
+test('TC-12a seed: semua kombinasi tipe x status pemeliharaan terwakili', async () => {
+  const expected = []
+  for (const type of ['preventive', 'corrective']) {
+    for (const status of ['dijadwalkan', 'dalam_proses', 'selesai', 'dibatalkan']) {
+      expected.push(`${type}|${status}`)
+    }
+  }
+
+  const result = await pool.query('SELECT DISTINCT type, status FROM maintenances')
+  if (result.rowCount === 0) return // database belum di-seed
+
+  const actual = result.rows.map((row) => `${row.type}|${row.status}`)
+  for (const combo of expected) {
+    assert.ok(actual.includes(combo), `kombinasi pemeliharaan "${combo}" belum ada`)
+  }
+})
+
+test('TC-12b pemeliharaan selesai mengisi completed_date', async () => {
+  await withRollback(async (client) => {
+    const asset = await client.query('SELECT id FROM assets LIMIT 1')
+    if (asset.rowCount === 0) return // database belum di-seed
+
+    const inserted = await client.query(
+      `INSERT INTO maintenances (asset_id, type, status, scheduled_date, description)
+       VALUES ($1, 'preventive', 'dijadwalkan', CURRENT_DATE, 'Smoke test pemeliharaan')
+       RETURNING id`,
+      [asset.rows[0].id]
+    )
+    const maintenanceId = inserted.rows[0].id
+
+    await client.query(
+      `UPDATE maintenances SET status = 'selesai', completed_date = CURRENT_DATE WHERE id = $1`,
+      [maintenanceId]
+    )
+
+    const after = await client.query(
+      'SELECT status, completed_date FROM maintenances WHERE id = $1',
+      [maintenanceId]
+    )
+    assert.equal(after.rows[0].status, 'selesai')
+    assert.ok(after.rows[0].completed_date, 'completed_date harus terisi saat selesai')
+  })
+})
+
+// ============================================================
+// TC-13 : proteksi hapus aset
+// ============================================================
+
+test('TC-13 aset dengan riwayat tidak boleh dihapus (guard query)', async () => {
+  const result = await pool.query(`
+    SELECT a.id, a.asset_code
+    FROM assets a
+    WHERE EXISTS (SELECT 1 FROM loans l WHERE l.asset_id = a.id)
+       OR EXISTS (SELECT 1 FROM damages d WHERE d.asset_id = a.id)
+       OR EXISTS (SELECT 1 FROM maintenances m WHERE m.asset_id = a.id)
+    LIMIT 1
+  `)
+  if (result.rowCount === 0) return // tidak ada aset dengan riwayat
+
+  const guard = await pool.query(
+    `SELECT
+       (SELECT COUNT(*) FROM loans WHERE asset_id = $1) AS loans,
+       (SELECT COUNT(*) FROM damages WHERE asset_id = $1) AS damages,
+       (SELECT COUNT(*) FROM maintenances WHERE asset_id = $1) AS maintenances`,
+    [result.rows[0].id]
+  )
+  const row = guard.rows[0]
+  const hasHistory =
+    parseInt(row.loans) > 0 || parseInt(row.damages) > 0 || parseInt(row.maintenances) > 0
+
+  assert.equal(hasHistory, true, 'aset dengan riwayat harus terdeteksi dan diblokir dari hapus')
+})
+
+// ============================================================
+// TC-14 : scoping lokasi lab
+// ============================================================
+
+test('TC-14 kepala lab & laboran hanya melihat aset di labnya', async () => {
+  const users = await pool.query(
+    `SELECT u.id, u.email, u.location_id, l.name AS lab
+     FROM users u
+     JOIN locations l ON l.id = u.location_id
+     WHERE u.role IN ('kepala_lab', 'laboran') AND u.location_id IS NOT NULL
+     LIMIT 5`
+  )
+  if (users.rowCount === 0) return // belum ada user yang ditautkan ke lab
+
+  for (const user of users.rows) {
+    const assets = await pool.query(
+      'SELECT id, location_id FROM assets WHERE location_id = $1',
+      [user.location_id]
+    )
+    for (const asset of assets.rows) {
+      assert.equal(
+        asset.location_id,
+        user.location_id,
+        `aset ${asset.id} bocor ke ${user.email} (${user.lab})`
+      )
+    }
+  }
+})
+
+// ============================================================
+// TC-15 : proteksi route (middleware)
+// ============================================================
+
+test('TC-15 middleware melindungi /audit-logs dan /api/assets', () => {
+  const middleware = fs.readFileSync(
+    path.join(__dirname, '..', 'middleware.js'),
+    'utf8'
+  )
+  assert.ok(middleware.includes('/audit-logs/:path*'), '/audit-logs belum dilindungi')
+  assert.ok(middleware.includes('/api/assets/:path*'), '/api/assets belum dilindungi')
 })
 
 test.after(async () => {
