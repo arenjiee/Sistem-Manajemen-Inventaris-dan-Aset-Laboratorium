@@ -7,6 +7,7 @@ import crypto from 'crypto'
 import { requireRole, formToObject, flash, errorMessage } from '@/lib/action-utils'
 import { assetSchema, assetMoveSchema } from '@/lib/validation'
 import { auditLog } from '@/lib/audit'
+import { getLabScope, outsideLabScope } from '@/lib/scope'
 
 const WRITE_ROLES = ['admin', 'laboran']
 
@@ -38,6 +39,16 @@ export async function createAsset(formData) {
   }
 
   const data = parsed.data
+  const labScope = getLabScope(session.user)
+
+  // Laboran dengan lokasi lab hanya boleh menambah aset di lab-nya.
+  if (labScope) {
+    if (data.location_id && data.location_id !== labScope) {
+      redirect(flash('/assets/new', 'error', 'Anda hanya dapat menambahkan aset di lab Anda.'))
+    }
+    data.location_id = labScope
+  }
+
   const qrToken = `QR-${data.asset_code}-${crypto.randomBytes(4).toString('hex')}`
   const isAvailable = ['baik', 'rusak_ringan'].includes(data.condition ?? 'baik')
 
@@ -86,6 +97,7 @@ export async function updateAsset(id, formData) {
   }
 
   const data = parsed.data
+  const labScope = getLabScope(session.user)
   let error = null
   let oldCondition = null
   let oldLocationId = null
@@ -97,7 +109,12 @@ export async function updateAsset(id, formData) {
     const current = await client.query('SELECT * FROM assets WHERE id = $1', [id])
     if (!current.rows[0]) {
       error = 'Aset tidak ditemukan.'
+    } else if (outsideLabScope(session.user, current.rows[0].location_id)) {
+      error = 'Aset berada di luar lab yang menjadi tanggung jawab Anda.'
+    } else if (labScope && data.location_id && data.location_id !== labScope) {
+      error = 'Anda hanya dapat memindahkan aset di lab Anda.'
     } else {
+      if (labScope) data.location_id = labScope
       const previousLocationId = current.rows[0].location_id
       oldLocationId = previousLocationId
       oldCondition = current.rows[0].condition
@@ -169,6 +186,7 @@ export async function moveAsset(id, formData) {
   }
 
   const data = parsed.data
+  const labScope = getLabScope(session.user)
   let error = null
   let oldLocationId = null
   const client = await pool.connect()
@@ -183,6 +201,10 @@ export async function moveAsset(id, formData) {
 
     if (!asset.rows[0]) {
       error = 'Aset tidak ditemukan.'
+    } else if (outsideLabScope(session.user, asset.rows[0].location_id)) {
+      error = 'Aset berada di luar lab yang menjadi tanggung jawab Anda.'
+    } else if (labScope && data.location_id !== labScope) {
+      error = 'Anda hanya dapat memindahkan aset di lab Anda.'
     } else {
       oldLocationId = asset.rows[0].location_id
 

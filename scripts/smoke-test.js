@@ -56,6 +56,18 @@ async function pickAvailableAsset(client) {
   return res.rows[0]?.id ?? null
 }
 
+function readSource(relativePath) {
+  return fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8')
+}
+
+// Memuat helper scoping asli dari lib/scope.js agar logikanya diuji langsung,
+// bukan diduplikasi di test. File memakai sintaks ESM (`export`), jadi prefix
+// `export` dilepas lalu dievaluasi dalam function scope.
+function loadScopeHelpers() {
+  const source = readSource('lib/scope.js').replace(/^export\s+/gm, '')
+  return new Function(`${source}\nreturn { getLabScope, outsideLabScope }`)()
+}
+
 // ============================================================
 // TC-01 .. TC-05 : test dasar + bug fix
 // ============================================================
@@ -394,42 +406,163 @@ test('TC-13 aset dengan riwayat tidak boleh dihapus (guard query)', async () => 
 // TC-14 : scoping lokasi lab
 // ============================================================
 
-test('TC-14 kepala lab & laboran hanya melihat aset di labnya', async () => {
-  const users = await pool.query(
-    `SELECT u.id, u.email, u.location_id, l.name AS lab
-     FROM users u
-     JOIN locations l ON l.id = u.location_id
-     WHERE u.role IN ('kepala_lab', 'laboran') AND u.location_id IS NOT NULL
-     LIMIT 5`
-  )
-  if (users.rowCount === 0) return // belum ada user yang ditautkan ke lab
+test('TC-14 getLabScope/outsideLabScope: isolasi data per lab', async () => {
+  const { getLabScope, outsideLabScope } = loadScopeHelpers()
 
-  for (const user of users.rows) {
-    const assets = await pool.query(
-      'SELECT id, location_id FROM assets WHERE location_id = $1',
-      [user.location_id]
+  // Aturan role
+  assert.equal(getLabScope({ role: 'admin', location_id: 'lab-a' }), null)
+  assert.equal(getLabScope({ role: 'kepala_lab', location_id: 'lab-a' }), 'lab-a')
+  assert.equal(getLabScope({ role: 'laboran', location_id: 'lab-b' }), 'lab-b')
+  assert.equal(getLabScope({ role: 'laboran', location_id: null }), null)
+  assert.equal(getLabScope({ role: 'peminjam', location_id: 'lab-a' }), null)
+
+  // Predikat lintas lab
+  assert.equal(outsideLabScope({ role: 'kepala_lab', location_id: 'lab-a' }, 'lab-b'), true)
+  assert.equal(outsideLabScope({ role: 'kepala_lab', location_id: 'lab-a' }, 'lab-a'), false)
+  assert.equal(outsideLabScope({ role: 'laboran', location_id: 'lab-a' }, 'lab-a'), false)
+  assert.equal(outsideLabScope({ role: 'admin' }, 'lab-b'), false)
+  assert.equal(outsideLabScope({ role: 'peminjam' }, 'lab-b'), false)
+
+  // Data seed harus memiliki aset di lebih dari satu lab agar uji bermakna.
+  const labs = await pool.query(
+    'SELECT DISTINCT location_id FROM assets WHERE location_id IS NOT NULL'
+  )
+  if (labs.rowCount > 1) {
+    const users = await pool.query(
+      `SELECT location_id FROM users
+       WHERE role IN ('kepala_lab', 'laboran') AND location_id IS NOT NULL LIMIT 1`
     )
-    for (const asset of assets.rows) {
-      assert.equal(
-        asset.location_id,
-        user.location_id,
-        `aset ${asset.id} bocor ke ${user.email} (${user.lab})`
-      )
-    }
+    const user = users.rows[0]
+    const other = labs.rows.find((row) => row.location_id !== user.location_id)
+
+    assert.ok(other, 'seed harus memiliki aset di lab lain untuk uji isolasi')
+    assert.equal(
+      outsideLabScope({ role: 'kepala_lab', location_id: user.location_id }, other.location_id),
+      true,
+      'aset lab lain harus terdeteksi di luar scope'
+    )
   }
 })
+function anotherLab(sameValue) {
+  return `${sameValue}-lain`
+}
 
 // ============================================================
 // TC-15 : proteksi route (middleware)
 // ============================================================
 
 test('TC-15 middleware melindungi /audit-logs dan /api/assets', () => {
-  const middleware = fs.readFileSync(
-    path.join(__dirname, '..', 'middleware.js'),
-    'utf8'
-  )
+  const middleware = readSource('middleware.js')
   assert.ok(middleware.includes('/audit-logs/:path*'), '/audit-logs belum dilindungi')
   assert.ok(middleware.includes('/api/assets/:path*'), '/api/assets belum dilindungi')
+})
+
+// ============================================================
+// TC-16 .. TC-21 : RBAC & scoping lab di server action dan halaman
+// ============================================================
+
+test('TC-16 /reports hanya untuk admin dan kepala lab', () => {
+  const page = readSource('app/reports/page.js')
+  assert.ok(
+    page.includes("['admin', 'kepala_lab'].includes(session.user.role)"),
+    '/reports belum membatasi role admin & kepala lab'
+  )
+  assert.ok(
+    /redirect\(['"]\/dashboard/.test(page),
+    '/reports belum mengalihkan role yang tidak berhak'
+  )
+})
+
+test('TC-17 kategori dan lokasi hanya dikelola admin', () => {
+  for (const file of ['app/categories/actions.js', 'app/locations/actions.js']) {
+    const source = readSource(file)
+    assert.ok(source.includes("requireRole(['admin'])"), `${file} belum membatasi ke admin`)
+    assert.ok(
+      !source.includes("requireRole(['admin', 'laboran'])"),
+      `${file} masih mengizinkan laboran`
+    )
+  }
+})
+
+test('TC-18 laporan kerusakan hanya peminjam dan kepala lab', () => {
+  const actions = readSource('app/damages/actions.js')
+  const newPage = readSource('app/damages/new/page.js')
+
+  for (const source of [actions, newPage]) {
+    assert.ok(
+      source.includes("['peminjam', 'kepala_lab'].includes(session.user.role)"),
+      'guard role pelapor kerusakan belum ada'
+    )
+    assert.ok(
+      !source.includes("session.user.role === 'admin'"),
+      'guard lama yang hanya menolak admin masih tersisa'
+    )
+  }
+})
+
+test('TC-19 perpanjangan hanya oleh peminjam pemilik loan', () => {
+  const source = readSource('app/loans/actions.js')
+  const start = source.indexOf('export async function extendLoan')
+  const end = source.indexOf('export async function returnLoan')
+  assert.ok(start > -1 && end > start, 'fungsi extendLoan tidak ditemukan')
+
+  const extendBody = source.slice(start, end)
+  assert.ok(
+    extendBody.includes('loan.rows[0].borrower_id !== session.user.id'),
+    'extendLoan belum memeriksa pemilik loan'
+  )
+  assert.ok(
+    !extendBody.includes("session.user.role !== 'admin'"),
+    'extendLoan masih memberi jalan pintas untuk admin'
+  )
+})
+
+test('TC-20 scoping lab diterapkan di server action dan halaman detail', () => {
+  for (const file of [
+    'app/assets/actions.js',
+    'app/loans/actions.js',
+    'app/damages/actions.js',
+    'app/maintenance/actions.js',
+  ]) {
+    assert.ok(
+      readSource(file).includes('outsideLabScope('),
+      `${file} belum memakai outsideLabScope`
+    )
+  }
+
+  for (const file of [
+    'app/assets/[id]/page.js',
+    'app/assets/[id]/edit/page.js',
+    'app/loans/[id]/page.js',
+    'app/damages/[id]/page.js',
+    'app/maintenance/[id]/page.js',
+  ]) {
+    assert.ok(readSource(file).includes('getLabScope('), `${file} belum memakai getLabScope`)
+  }
+})
+
+test('TC-21 konfirmasi aksi kritis pada peminjaman dan kerusakan', () => {
+  const loanPage = readSource('app/loans/[id]/page.js')
+  const damagePage = readSource('app/damages/[id]/page.js')
+
+  for (const action of ['rejectLoan', 'cancelLoan']) {
+    assert.ok(
+      loanPage.includes(`action={${action}.bind(null, id)}`),
+      `form ${action} tidak ditemukan`
+    )
+  }
+  assert.ok(
+    /rejectLoan\.bind\(null, id\)[\s\S]{0,400}ConfirmSubmitButton/.test(loanPage),
+    'penolakan peminjaman belum memakai ConfirmSubmitButton'
+  )
+  assert.ok(
+    /cancelLoan\.bind\(null, id\)[\s\S]{0,400}ConfirmSubmitButton/.test(loanPage),
+    'pembatalan peminjaman belum memakai ConfirmSubmitButton'
+  )
+  assert.ok(
+    damagePage.includes('ConfirmSubmitButton'),
+    'penyelesaian kerusakan belum memakai ConfirmSubmitButton'
+  )
 })
 
 test.after(async () => {

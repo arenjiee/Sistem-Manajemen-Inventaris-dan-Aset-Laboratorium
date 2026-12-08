@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation'
 import pool from '@/lib/db'
 import Nav from '@/components/Nav'
 import AssetForm from '@/components/AssetForm'
+import { getLabScope } from '@/lib/scope'
 
 export default async function NewAssetPage() {
   const session = await getServerSession(authOptions)
@@ -12,9 +13,12 @@ export default async function NewAssetPage() {
     redirect('/dashboard')
   }
 
+  const labId = getLabScope(session.user)
   const [categories, locations] = await Promise.all([
     pool.query('SELECT id, name FROM categories ORDER BY name'),
-    pool.query('SELECT id, name FROM locations ORDER BY name'),
+    labId
+      ? pool.query('SELECT id, name FROM locations WHERE id = $1 ORDER BY name', [labId])
+      : pool.query('SELECT id, name FROM locations ORDER BY name'),
   ])
 
   return (

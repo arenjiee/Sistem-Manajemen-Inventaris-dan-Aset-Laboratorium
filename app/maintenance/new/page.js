@@ -7,6 +7,7 @@ import Link from 'next/link'
 import Flash from '@/components/Flash'
 import MaintenanceForm from '@/components/MaintenanceForm'
 import { todayString } from '@/lib/format'
+import { getLabScope } from '@/lib/scope'
 
 export default async function NewMaintenancePage({ searchParams }) {
   const session = await getServerSession(authOptions)
@@ -14,9 +15,15 @@ export default async function NewMaintenancePage({ searchParams }) {
   if (!['admin', 'laboran'].includes(session.user.role)) redirect('/maintenance')
 
   const sp = await searchParams
+  const labId = getLabScope(session.user)
 
   const [assets, officers] = await Promise.all([
-    pool.query('SELECT id, asset_code, name, condition FROM assets ORDER BY name'),
+    labId
+      ? pool.query(
+          'SELECT id, asset_code, name, condition FROM assets WHERE location_id = $1 ORDER BY name',
+          [labId]
+        )
+      : pool.query('SELECT id, asset_code, name, condition FROM assets ORDER BY name'),
     pool.query(
       "SELECT id, name, role FROM users WHERE is_active = TRUE AND role IN ('admin', 'laboran') ORDER BY name"
     ),

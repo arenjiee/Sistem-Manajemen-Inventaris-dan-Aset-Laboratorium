@@ -8,7 +8,7 @@ import { categorySchema } from '@/lib/validation'
 import { auditLog } from '@/lib/audit'
 
 export async function createCategory(formData) {
-  const session = await requireRole(['admin', 'laboran'])
+  const session = await requireRole(['admin'])
 
   const parsed = categorySchema.safeParse(formToObject(formData))
   if (!parsed.success) {

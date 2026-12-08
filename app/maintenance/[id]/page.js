@@ -10,6 +10,7 @@ import { updateMaintenanceStatus } from '@/app/maintenance/actions'
 import { formatDate } from '@/lib/format'
 import { inputClass } from '@/components/ui'
 import StatusBadge from '@/components/StatusBadge'
+import { getLabScope } from '@/lib/scope'
 
 
 export default async function MaintenanceDetailPage({ params, searchParams }) {
@@ -18,7 +19,8 @@ export default async function MaintenanceDetailPage({ params, searchParams }) {
   const sp = await searchParams
 
   const result = await pool.query(`
-    SELECT m.*, a.name as asset_name, a.asset_code, u.name as assigned_name
+    SELECT m.*, a.name as asset_name, a.asset_code,
+           a.location_id as asset_location_id, u.name as assigned_name
     FROM maintenances m
     JOIN assets a ON m.asset_id = a.id
     LEFT JOIN users u ON m.assigned_to = u.id
@@ -27,6 +29,10 @@ export default async function MaintenanceDetailPage({ params, searchParams }) {
 
   if (result.rows.length === 0) return notFound()
   const m = result.rows[0]
+
+  // Kepala lab / laboran hanya boleh membuka pemeliharaan di lab-nya.
+  const labId = getLabScope(session.user)
+  if (labId && m.asset_location_id !== labId) return notFound()
 
   const canEdit = ['admin', 'laboran'].includes(session.user.role)
   const isClosed = ['selesai', 'dibatalkan'].includes(m.status)

@@ -5,17 +5,24 @@ import Flash from '@/components/Flash'
 import DamageForm from '@/components/DamageForm'
 import { redirect } from 'next/navigation'
 import { requireSession, flash } from '@/lib/action-utils'
+import { getLabScope } from '@/lib/scope'
 
 export default async function NewDamagePage({ searchParams }) {
   const session = await requireSession()
 
-  if (session.user.role === 'admin') {
-    redirect(flash('/damages', 'error', 'Admin tidak dapat melaporkan kerusakan.'))
+  if (!['peminjam', 'kepala_lab'].includes(session.user.role)) {
+    redirect(flash('/damages', 'error', 'Hanya peminjam dan kepala lab yang dapat melaporkan kerusakan.'))
   }
 
   const sp = await searchParams
+  const labId = getLabScope(session.user)
 
-  const assets = await pool.query('SELECT id, asset_code, name, condition FROM assets ORDER BY name')
+  const assets = labId
+    ? await pool.query(
+        'SELECT id, asset_code, name, condition FROM assets WHERE location_id = $1 ORDER BY name',
+        [labId]
+      )
+    : await pool.query('SELECT id, asset_code, name, condition FROM assets ORDER BY name')
   const defaultAssetId = sp?.asset || sp?.asset_id || ''
 
   return (

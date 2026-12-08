@@ -21,7 +21,7 @@ export default async function CategoriesPage({ searchParams }) {
     ORDER BY c.name
   `)
 
-  const canWrite = ['admin', 'laboran'].includes(session.user.role)
+  const canWrite = session.user.role === 'admin'
 
   return (
     <div className="min-h-screen bg-[#F4F9FC] lg:pl-64">

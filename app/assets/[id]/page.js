@@ -13,6 +13,7 @@ import { deleteAsset, moveAsset } from '@/app/assets/actions'
 import { formatDate, formatDateTime } from '@/lib/format'
 import StatusBadge from '@/components/StatusBadge'
 import { inputClass, labelClass } from '@/components/ui'
+import { getLabScope } from '@/lib/scope'
 
 
 export default async function AssetDetailPage({ params, searchParams }) {
@@ -31,6 +32,10 @@ export default async function AssetDetailPage({ params, searchParams }) {
   if (result.rows.length === 0) return notFound()
 
   const asset = result.rows[0]
+
+  // Kepala lab / laboran hanya boleh membuka aset di lab-nya.
+  const labId = getLabScope(session.user)
+  if (labId && asset.location_id !== labId) return notFound()
 
   const [historyResult, activeLoanResult, locationsResult] = await Promise.all([
     pool.query(`

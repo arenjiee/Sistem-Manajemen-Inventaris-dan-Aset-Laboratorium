@@ -6,12 +6,13 @@ import pool from '@/lib/db'
 import { requireRole, requireSession, formToObject, flash, errorMessage } from '@/lib/action-utils'
 import { damageSchema, damageResolutionSchema } from '@/lib/validation'
 import { auditLog } from '@/lib/audit'
+import { outsideLabScope } from '@/lib/scope'
 
 export async function createDamage(formData) {
   const session = await requireSession()
 
-  if (session.user.role === 'admin') {
-    redirect(flash('/damages', 'error', 'Admin tidak dapat melaporkan kerusakan.'))
+  if (!['peminjam', 'kepala_lab'].includes(session.user.role)) {
+    redirect(flash('/damages', 'error', 'Hanya peminjam dan kepala lab yang dapat melaporkan kerusakan.'))
   }
 
   const parsed = damageSchema.safeParse(formToObject(formData))
@@ -27,26 +28,37 @@ export async function createDamage(formData) {
   try {
     await client.query('BEGIN')
 
-    const inserted = await client.query(
-      `INSERT INTO damages (asset_id, reported_by, severity, description)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id`,
-      [data.asset_id, session.user.id, data.severity, data.description]
+    const asset = await client.query(
+      'SELECT location_id FROM assets WHERE id = $1',
+      [data.asset_id]
     )
-    damageId = inserted.rows[0].id
 
-    if (data.severity === 'berat') {
-      await client.query(
-        `UPDATE assets SET condition = 'rusak_berat', is_available = FALSE, updated_at = NOW()
-         WHERE id = $1`,
-        [data.asset_id]
-      )
+    if (!asset.rows[0]) {
+      error = 'Aset tidak ditemukan.'
+    } else if (outsideLabScope(session.user, asset.rows[0].location_id)) {
+      error = 'Aset berada di luar lab yang menjadi tanggung jawab Anda.'
     } else {
-      await client.query(
-        `UPDATE assets SET condition = 'rusak_ringan', updated_at = NOW()
-         WHERE id = $1 AND condition = 'baik'`,
-        [data.asset_id]
+      const inserted = await client.query(
+        `INSERT INTO damages (asset_id, reported_by, severity, description)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id`,
+        [data.asset_id, session.user.id, data.severity, data.description]
       )
+      damageId = inserted.rows[0].id
+
+      if (data.severity === 'berat') {
+        await client.query(
+          `UPDATE assets SET condition = 'rusak_berat', is_available = FALSE, updated_at = NOW()
+           WHERE id = $1`,
+          [data.asset_id]
+        )
+      } else {
+        await client.query(
+          `UPDATE assets SET condition = 'rusak_ringan', updated_at = NOW()
+           WHERE id = $1 AND condition = 'baik'`,
+          [data.asset_id]
+        )
+      }
     }
   } catch (err) {
     error = errorMessage(err)
@@ -96,12 +108,16 @@ export async function resolveDamage(id, formData) {
     await client.query('BEGIN')
 
     const damage = await client.query(
-      'SELECT asset_id, is_resolved FROM damages WHERE id = $1 FOR UPDATE',
+      `SELECT d.asset_id, d.is_resolved, a.location_id
+       FROM damages d JOIN assets a ON a.id = d.asset_id
+       WHERE d.id = $1 FOR UPDATE`,
       [id]
     )
 
     if (!damage.rows[0]) {
       error = 'Data kerusakan tidak ditemukan.'
+    } else if (outsideLabScope(session.user, damage.rows[0].location_id)) {
+      error = 'Kerusakan ini berada di luar lab yang menjadi tanggung jawab Anda.'
     } else if (damage.rows[0].is_resolved) {
       error = 'Kerusakan ini sudah diselesaikan sebelumnya.'
     } else {

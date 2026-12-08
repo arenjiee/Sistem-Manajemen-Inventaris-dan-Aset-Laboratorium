@@ -8,7 +8,7 @@ import { locationSchema } from '@/lib/validation'
 import { auditLog } from '@/lib/audit'
 
 export async function createLocation(formData) {
-  const session = await requireRole(['admin', 'laboran'])
+  const session = await requireRole(['admin'])
 
   const parsed = locationSchema.safeParse(formToObject(formData))
   if (!parsed.success) {

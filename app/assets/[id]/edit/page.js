@@ -6,6 +6,7 @@ import Nav from '@/components/Nav'
 import Link from 'next/link'
 import Flash from '@/components/Flash'
 import AssetForm from '@/components/AssetForm'
+import { getLabScope } from '@/lib/scope'
 
 export default async function EditAssetPage({ params, searchParams }) {
   const session = await getServerSession(authOptions)
@@ -23,6 +24,10 @@ export default async function EditAssetPage({ params, searchParams }) {
   ])
 
   if (assetResult.rows.length === 0) return notFound()
+
+  // Laboran hanya boleh mengedit aset di lab-nya.
+  const labId = getLabScope(session.user)
+  if (labId && assetResult.rows[0].location_id !== labId) return notFound()
 
   return (
     <div className="min-h-screen bg-[#F4F9FC] lg:pl-64">

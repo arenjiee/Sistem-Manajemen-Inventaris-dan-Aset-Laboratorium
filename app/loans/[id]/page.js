@@ -6,7 +6,9 @@ import Nav from '@/components/Nav'
 import Link from 'next/link'
 import Flash from '@/components/Flash'
 import SubmitButton from '@/components/SubmitButton'
+import ConfirmSubmitButton from '@/components/ConfirmSubmitButton'
 import { effectiveLoanStatus } from '@/lib/loans'
+import { getLabScope } from '@/lib/scope'
 import StatusBadge from '@/components/StatusBadge'
 import { formatDate } from '@/lib/format'
 import { inputClass, labelClass } from '@/components/ui'
@@ -40,6 +42,7 @@ export default async function LoanDetailPage({ params, searchParams }) {
 
   const result = await pool.query(`
     SELECT l.*, a.name as asset_name, a.asset_code, a.condition as asset_condition,
+           a.location_id as asset_location_id,
            u.name as borrower_name, ap.name as approver_name
     FROM loans l
     JOIN assets a ON l.asset_id = a.id
@@ -50,6 +53,13 @@ export default async function LoanDetailPage({ params, searchParams }) {
 
   if (result.rows.length === 0) return notFound()
   const loan = result.rows[0]
+
+  // Peminjam hanya boleh melihat peminjamannya sendiri;
+  // kepala lab / laboran hanya untuk aset di lab-nya.
+  const labId = getLabScope(session.user)
+  if (labId && loan.asset_location_id !== labId) return notFound()
+  if (session.user.role === 'peminjam' && loan.borrower_id !== session.user.id) return notFound()
+
   const status = effectiveLoanStatus(loan)
 
   const isManager = ['admin', 'kepala_lab'].includes(session.user.role)
@@ -93,12 +103,14 @@ export default async function LoanDetailPage({ params, searchParams }) {
                   </SubmitButton>
                 </form>
                 <form action={rejectLoan.bind(null, id)}>
-                  <SubmitButton
+                  <ConfirmSubmitButton
+                    message="Tolak pengajuan peminjaman ini?"
+                    confirmText="Ya, tolak"
                     className="bg-red-600 text-white px-4 py-2 rounded-xl hover:bg-red-700 disabled:opacity-50"
                     pendingText="Memproses..."
                   >
                     Tolak
-                  </SubmitButton>
+                  </ConfirmSubmitButton>
                 </form>
               </>
             )}
@@ -106,12 +118,14 @@ export default async function LoanDetailPage({ params, searchParams }) {
             {['diajukan', 'disetujui'].includes(loan.status) &&
               (isOwner || session.user.role === 'admin') && (
                 <form action={cancelLoan.bind(null, id)}>
-                  <SubmitButton
+                  <ConfirmSubmitButton
+                    message="Batalkan peminjaman ini?"
+                    confirmText="Ya, batalkan"
                     className="bg-gray-600 text-white px-4 py-2 rounded-xl hover:bg-gray-700 disabled:opacity-50"
                     pendingText="Memproses..."
                   >
                     Batalkan Peminjaman
-                  </SubmitButton>
+                  </ConfirmSubmitButton>
                 </form>
               )}
 

@@ -1,5 +1,6 @@
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { redirect } from 'next/navigation'
 import pool from '@/lib/db'
 import Nav from '@/components/Nav'
 import ExportButton from '@/components/ExportButton'
@@ -8,6 +9,12 @@ import { getLabScope } from '@/lib/scope'
 
 export default async function ReportsPage() {
   const session = await getServerSession(authOptions)
+  if (!session) redirect('/login')
+
+  if (!['admin', 'kepala_lab'].includes(session.user.role)) {
+    redirect('/dashboard?error=' + encodeURIComponent('Anda tidak memiliki akses ke laporan.'))
+  }
+
   const labId = getLabScope(session.user)
   const params = labId ? [labId] : []
 

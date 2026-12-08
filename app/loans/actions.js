@@ -7,6 +7,7 @@ import { requireRole, requireSession, formToObject, flash, errorMessage } from '
 import { loanSchema, loanExtensionSchema, loanReturnSchema } from '@/lib/validation'
 import { formatDate } from '@/lib/format'
 import { auditLog } from '@/lib/audit'
+import { outsideLabScope } from '@/lib/scope'
 
 const ACTIVE_STATUSES = "'diajukan', 'disetujui', 'dipinjam', 'terlambat'"
 
@@ -101,12 +102,16 @@ export async function approveLoan(id) {
     await client.query('BEGIN')
 
     const loan = await client.query(
-      'SELECT status, asset_id FROM loans WHERE id = $1 FOR UPDATE',
+      `SELECT l.status, l.asset_id, a.location_id
+       FROM loans l JOIN assets a ON a.id = l.asset_id
+       WHERE l.id = $1 FOR UPDATE`,
       [id]
     )
 
     if (!loan.rows[0]) {
       error = 'Peminjaman tidak ditemukan.'
+    } else if (outsideLabScope(session.user, loan.rows[0].location_id)) {
+      error = 'Peminjaman ini berada di luar lab yang menjadi tanggung jawab Anda.'
     } else if (loan.rows[0].status !== 'diajukan') {
       error = 'Hanya pengajuan dengan status "diajukan" yang dapat disetujui.'
     } else {
@@ -170,12 +175,16 @@ export async function rejectLoan(id) {
     await client.query('BEGIN')
 
     const loan = await client.query(
-      'SELECT status FROM loans WHERE id = $1 FOR UPDATE',
+      `SELECT l.status, a.location_id
+       FROM loans l JOIN assets a ON a.id = l.asset_id
+       WHERE l.id = $1 FOR UPDATE`,
       [id]
     )
 
     if (!loan.rows[0]) {
       error = 'Pengajuan tidak ditemukan.'
+    } else if (outsideLabScope(session.user, loan.rows[0].location_id)) {
+      error = 'Pengajuan ini berada di luar lab yang menjadi tanggung jawab Anda.'
     } else if (loan.rows[0].status !== 'diajukan') {
       error = 'Hanya pengajuan dengan status "diajukan" yang dapat ditolak.'
     } else {
@@ -217,13 +226,26 @@ export async function markLoanBorrowed(id) {
 
   let error = null
   try {
-    const result = await pool.query(
-      `UPDATE loans SET status = 'dipinjam', updated_at = NOW()
-       WHERE id = $1 AND status = 'disetujui'`,
+    const loan = await pool.query(
+      `SELECT l.status, a.location_id
+       FROM loans l JOIN assets a ON a.id = l.asset_id
+       WHERE l.id = $1`,
       [id]
     )
-    if (result.rowCount === 0) {
-      error = 'Peminjaman tidak ditemukan atau belum disetujui.'
+
+    if (!loan.rows[0]) {
+      error = 'Peminjaman tidak ditemukan.'
+    } else if (outsideLabScope(session.user, loan.rows[0].location_id)) {
+      error = 'Peminjaman ini berada di luar lab yang menjadi tanggung jawab Anda.'
+    } else {
+      const result = await pool.query(
+        `UPDATE loans SET status = 'dipinjam', updated_at = NOW()
+         WHERE id = $1 AND status = 'disetujui'`,
+        [id]
+      )
+      if (result.rowCount === 0) {
+        error = 'Peminjaman tidak ditemukan atau belum disetujui.'
+      }
     }
   } catch (err) {
     error = errorMessage(err)
@@ -265,10 +287,7 @@ export async function extendLoan(id, formData) {
 
     if (!loan.rows[0]) {
       error = 'Peminjaman tidak ditemukan.'
-    } else if (
-      loan.rows[0].borrower_id !== session.user.id &&
-      session.user.role !== 'admin'
-    ) {
+    } else if (loan.rows[0].borrower_id !== session.user.id) {
       error = 'Anda tidak berhak memperpanjang peminjaman ini.'
     } else if (!['disetujui', 'dipinjam'].includes(loan.rows[0].status)) {
       error =
@@ -323,12 +342,16 @@ export async function returnLoan(id, formData) {
     await client.query('BEGIN')
 
     const loan = await client.query(
-      'SELECT status, asset_id FROM loans WHERE id = $1 FOR UPDATE',
+      `SELECT l.status, l.asset_id, a.location_id
+       FROM loans l JOIN assets a ON a.id = l.asset_id
+       WHERE l.id = $1 FOR UPDATE`,
       [id]
     )
 
     if (!loan.rows[0]) {
       error = 'Peminjaman tidak ditemukan.'
+    } else if (outsideLabScope(session.user, loan.rows[0].location_id)) {
+      error = 'Peminjaman ini berada di luar lab yang menjadi tanggung jawab Anda.'
     } else if (!['disetujui', 'dipinjam', 'terlambat'].includes(loan.rows[0].status)) {
       error = 'Peminjaman ini tidak sedang berjalan.'
     } else {

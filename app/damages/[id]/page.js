@@ -5,11 +5,12 @@ import pool from '@/lib/db'
 import Nav from '@/components/Nav'
 import Link from 'next/link'
 import Flash from '@/components/Flash'
-import SubmitButton from '@/components/SubmitButton'
+import ConfirmSubmitButton from '@/components/ConfirmSubmitButton'
 import { resolveDamage } from '@/app/damages/actions'
 import { formatDate } from '@/lib/format'
 import { inputClass } from '@/components/ui'
 import StatusBadge from '@/components/StatusBadge'
+import { getLabScope } from '@/lib/scope'
 
 
 export default async function DamageDetailPage({ params, searchParams }) {
@@ -18,7 +19,8 @@ export default async function DamageDetailPage({ params, searchParams }) {
   const sp = await searchParams
 
   const result = await pool.query(`
-    SELECT d.*, a.name as asset_name, a.asset_code, u.name as reporter_name
+    SELECT d.*, a.name as asset_name, a.asset_code, a.location_id as asset_location_id,
+           u.name as reporter_name
     FROM damages d
     JOIN assets a ON d.asset_id = a.id
     LEFT JOIN users u ON d.reported_by = u.id
@@ -27,6 +29,10 @@ export default async function DamageDetailPage({ params, searchParams }) {
 
   if (result.rows.length === 0) return notFound()
   const damage = result.rows[0]
+
+  // Kepala lab / laboran hanya boleh membuka kerusakan di lab-nya.
+  const labId = getLabScope(session.user)
+  if (labId && damage.asset_location_id !== labId) return notFound()
 
   return (
     <div className="min-h-screen bg-[#F4F9FC] lg:pl-64">
@@ -69,7 +75,14 @@ export default async function DamageDetailPage({ params, searchParams }) {
               <label className="block text-sm font-medium text-brand-navy mb-1">Catatan Penyelesaian</label>
               <textarea name="resolution_notes" rows={3} className={inputClass} />
             </div>
-            <SubmitButton pendingText="Menyimpan...">Tandai Selesai</SubmitButton>
+            <ConfirmSubmitButton
+              message="Tandai kerusakan ini sebagai selesai?"
+              confirmText="Ya, selesaikan"
+              className="bg-brand-blue text-white px-4 py-2 rounded-xl hover:bg-brand-navy disabled:opacity-50"
+              pendingText="Menyimpan..."
+            >
+              Tandai Selesai
+            </ConfirmSubmitButton>
           </form>
         )}
       </main>
