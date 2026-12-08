@@ -6,6 +6,7 @@ import { hash } from 'bcryptjs'
 import pool from '@/lib/db'
 import { requireRole, formToObject, flash, errorMessage } from '@/lib/action-utils'
 import { userCreateSchema, userUpdateSchema } from '@/lib/validation'
+import { auditLog } from '@/lib/audit'
 
 async function otherActiveAdminsCount(excludeId) {
   const result = await pool.query(
@@ -25,18 +26,33 @@ export async function createUser(formData) {
 
   const data = parsed.data
   let error = null
+  let userId = null
 
   try {
     const passwordHash = await hash(data.password, 10)
-    await pool.query(
-      'INSERT INTO users (name, email, password_hash, role, phone, location_id) VALUES ($1, $2, $3, $4, $5, $6)',
+    const result = await pool.query(
+      'INSERT INTO users (name, email, password_hash, role, phone, location_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
       [data.name, data.email, passwordHash, data.role, data.phone ?? null, data.location_id ?? null]
     )
+    userId = result.rows[0].id
   } catch (err) {
     error = errorMessage(err)
   }
 
   if (error) redirect(flash('/users', 'error', error))
+
+  await auditLog({
+    userId: session.user.id,
+    action: 'user',
+    entity: 'user',
+    entityId: userId,
+    newValues: {
+      name: data.name,
+      email: data.email,
+      role: data.role,
+      location_id: data.location_id ?? null,
+    },
+  })
 
   revalidatePath('/users')
   redirect(flash('/users', 'success', 'User berhasil ditambahkan.'))
@@ -52,9 +68,17 @@ export async function updateUser(id, formData) {
 
   const data = parsed.data
   let error = null
+  let oldValues = null
 
   try {
     const target = await pool.query('SELECT * FROM users WHERE id = $1', [id])
+    oldValues = target.rows[0]
+      ? {
+          name: target.rows[0].name,
+          role: target.rows[0].role,
+          location_id: target.rows[0].location_id,
+        }
+      : null
 
     if (!target.rows[0]) {
       error = 'User tidak ditemukan.'
@@ -84,6 +108,19 @@ export async function updateUser(id, formData) {
   }
 
   if (error) redirect(flash(`/users/${id}/edit`, 'error', error))
+
+  await auditLog({
+    userId: session.user.id,
+    action: 'update',
+    entity: 'user',
+    entityId: id,
+    oldValues,
+    newValues: {
+      name: data.name,
+      role: data.role,
+      location_id: data.location_id ?? null,
+    },
+  })
 
   revalidatePath('/users')
   redirect(flash('/users', 'success', 'Data user berhasil diperbarui.'))
@@ -120,6 +157,15 @@ export async function setUserActive(id, active) {
   }
 
   if (error) redirect(flash('/users', 'error', error))
+
+  await auditLog({
+    userId: session.user.id,
+    action: active ? 'user_activate' : 'user_deactivate',
+    entity: 'user',
+    entityId: id,
+    oldValues: { is_active: !active },
+    newValues: { is_active: active },
+  })
 
   revalidatePath('/users')
   redirect(

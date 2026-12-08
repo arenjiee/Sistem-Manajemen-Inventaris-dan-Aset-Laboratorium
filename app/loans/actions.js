@@ -6,6 +6,7 @@ import pool from '@/lib/db'
 import { requireRole, requireSession, formToObject, flash, errorMessage } from '@/lib/action-utils'
 import { loanSchema, loanExtensionSchema, loanReturnSchema } from '@/lib/validation'
 import { formatDate } from '@/lib/format'
+import { auditLog } from '@/lib/audit'
 
 const ACTIVE_STATUSES = "'diajukan', 'disetujui', 'dipinjam', 'terlambat'"
 
@@ -23,10 +24,14 @@ export async function createLoan(formData) {
 
   const data = parsed.data
   let error = null
+  let loanId = null
+  const client = await pool.connect()
 
   try {
-    const asset = await pool.query(
-      'SELECT id, is_available, condition FROM assets WHERE id = $1',
+    await client.query('BEGIN')
+
+    const asset = await client.query(
+      'SELECT id, is_available, condition FROM assets WHERE id = $1 FOR UPDATE',
       [data.asset_id]
     )
 
@@ -37,7 +42,7 @@ export async function createLoan(formData) {
     } else if (['rusak_berat', 'hilang', 'dihapuskan'].includes(asset.rows[0].condition)) {
       error = 'Aset dalam kondisi rusak dan tidak dapat dipinjam.'
     } else {
-      const active = await pool.query(
+      const active = await client.query(
         `SELECT COUNT(*) FROM loans WHERE asset_id = $1 AND status IN (${ACTIVE_STATUSES})`,
         [data.asset_id]
       )
@@ -45,19 +50,41 @@ export async function createLoan(formData) {
       if (parseInt(active.rows[0].count) > 0) {
         error = 'Aset masih memiliki pengajuan atau peminjaman aktif.'
       } else {
-        const loanResult = await pool.query(
+        const loanResult = await client.query(
           `INSERT INTO loans (asset_id, borrower_id, status, loan_date, expected_return_date, purpose)
            VALUES ($1, $2, 'diajukan', $3, $4, $5)
            RETURNING id`,
           [data.asset_id, session.user.id, data.loan_date, data.expected_return_date, data.purpose ?? null]
         )
+        loanId = loanResult.rows[0].id
       }
     }
   } catch (err) {
     error = errorMessage(err)
   }
 
-  if (error) redirect(flash('/loans/new', 'error', error))
+  if (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    client.release()
+    redirect(flash('/loans/new', 'error', error))
+  }
+
+  await client.query('COMMIT')
+  client.release()
+
+  await auditLog({
+    userId: session.user.id,
+    action: 'create',
+    entity: 'loan',
+    entityId: loanId,
+    newValues: {
+      asset_id: data.asset_id,
+      status: 'diajukan',
+      loan_date: data.loan_date,
+      expected_return_date: data.expected_return_date,
+      purpose: data.purpose ?? null,
+    },
+  })
 
   revalidatePath('/loans')
   revalidatePath('/dashboard')
@@ -118,6 +145,15 @@ export async function approveLoan(id) {
   await client.query('COMMIT')
   client.release()
 
+  await auditLog({
+    userId: session.user.id,
+    action: 'approve',
+    entity: 'loan',
+    entityId: id,
+    oldValues: { status: 'diajukan' },
+    newValues: { status: 'disetujui' },
+  })
+
   revalidatePath('/loans')
   revalidatePath(`/loans/${id}`)
   revalidatePath('/dashboard')
@@ -128,23 +164,51 @@ export async function rejectLoan(id) {
   const session = await requireRole(['admin', 'kepala_lab'])
 
   let error = null
+  const client = await pool.connect()
+
   try {
-    const result = await pool.query(
-      `UPDATE loans SET status = 'ditolak', approved_by = $1, updated_at = NOW()
-       WHERE id = $2 AND status = 'diajukan'`,
+    await client.query('BEGIN')
+
+    const loan = await client.query(
+      'SELECT status FROM loans WHERE id = $1 FOR UPDATE',
       [id]
     )
-    if (result.rowCount === 0) {
-      error = 'Pengajuan tidak ditemukan atau sudah diproses.'
+
+    if (!loan.rows[0]) {
+      error = 'Pengajuan tidak ditemukan.'
+    } else if (loan.rows[0].status !== 'diajukan') {
+      error = 'Hanya pengajuan dengan status "diajukan" yang dapat ditolak.'
+    } else {
+      await client.query(
+        `UPDATE loans SET status = 'ditolak', approved_by = $1, updated_at = NOW() WHERE id = $2`,
+        [session.user.id, id]
+      )
     }
   } catch (err) {
     error = errorMessage(err)
   }
 
-  if (error) redirect(flash(`/loans/${id}`, 'error', error))
+  if (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    client.release()
+    redirect(flash(`/loans/${id}`, 'error', error))
+  }
+
+  await client.query('COMMIT')
+  client.release()
+
+  await auditLog({
+    userId: session.user.id,
+    action: 'reject',
+    entity: 'loan',
+    entityId: id,
+    oldValues: { status: 'diajukan' },
+    newValues: { status: 'ditolak' },
+  })
 
   revalidatePath('/loans')
   revalidatePath(`/loans/${id}`)
+  revalidatePath('/dashboard')
   redirect(flash(`/loans/${id}`, 'success', 'Pengajuan peminjaman ditolak.'))
 }
 
@@ -166,6 +230,15 @@ export async function markLoanBorrowed(id) {
   }
 
   if (error) redirect(flash(`/loans/${id}`, 'error', error))
+
+  await auditLog({
+    userId: session.user.id,
+    action: 'borrow',
+    entity: 'loan',
+    entityId: id,
+    oldValues: { status: 'disetujui' },
+    newValues: { status: 'dipinjam' },
+  })
 
   revalidatePath('/loans')
   revalidatePath(`/loans/${id}`)
@@ -216,6 +289,15 @@ export async function extendLoan(id, formData) {
   }
 
   if (error) redirect(flash(`/loans/${id}`, 'error', error))
+
+  await auditLog({
+    userId: session.user.id,
+    action: 'update',
+    entity: 'loan',
+    entityId: id,
+    oldValues: { expected_return_date: oldReturnDate },
+    newValues: { expected_return_date: newReturnDate },
+  })
 
   revalidatePath('/loans')
   revalidatePath(`/loans/${id}`)
@@ -288,6 +370,15 @@ export async function returnLoan(id, formData) {
   await client.query('COMMIT')
   client.release()
 
+  await auditLog({
+    userId: session.user.id,
+    action: 'return',
+    entity: 'loan',
+    entityId: id,
+    oldValues: { status: 'dipinjam', condition: oldCondition },
+    newValues: { status: 'dikembalikan', condition: newCondition },
+  })
+
   revalidatePath('/loans')
   revalidatePath(`/loans/${id}`)
   revalidatePath('/dashboard')
@@ -346,6 +437,15 @@ export async function cancelLoan(id) {
 
   await client.query('COMMIT')
   client.release()
+
+  await auditLog({
+    userId: session.user.id,
+    action: 'cancel',
+    entity: 'loan',
+    entityId: id,
+    oldValues: { status: previousStatus },
+    newValues: { status: 'dibatalkan' },
+  })
 
   revalidatePath('/loans')
   revalidatePath(`/loans/${id}`)

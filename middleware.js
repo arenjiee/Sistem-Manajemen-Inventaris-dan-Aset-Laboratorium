@@ -18,5 +18,7 @@ export const config = {
     '/reports/:path*',
     '/scan/:path*',
     '/users/:path*',
+    '/audit-logs/:path*',
+    '/api/assets/:path*',
   ],
 }

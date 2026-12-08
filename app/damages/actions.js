@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache'
 import pool from '@/lib/db'
 import { requireRole, requireSession, formToObject, flash, errorMessage } from '@/lib/action-utils'
 import { damageSchema, damageResolutionSchema } from '@/lib/validation'
+import { auditLog } from '@/lib/audit'
 
 export async function createDamage(formData) {
   const session = await requireSession()
@@ -20,16 +21,19 @@ export async function createDamage(formData) {
 
   const data = parsed.data
   let error = null
+  let damageId = null
   const client = await pool.connect()
 
   try {
     await client.query('BEGIN')
 
-    await client.query(
+    const inserted = await client.query(
       `INSERT INTO damages (asset_id, reported_by, severity, description)
-       VALUES ($1, $2, $3, $4)`,
+       VALUES ($1, $2, $3, $4)
+       RETURNING id`,
       [data.asset_id, session.user.id, data.severity, data.description]
     )
+    damageId = inserted.rows[0].id
 
     if (data.severity === 'berat') {
       await client.query(
@@ -57,6 +61,18 @@ export async function createDamage(formData) {
   await client.query('COMMIT')
   client.release()
 
+  await auditLog({
+    userId: session.user.id,
+    action: 'report',
+    entity: 'damage',
+    entityId: damageId,
+    newValues: {
+      asset_id: data.asset_id,
+      severity: data.severity,
+      description: data.description,
+    },
+  })
+
   revalidatePath('/damages')
   revalidatePath('/assets')
   revalidatePath('/dashboard')
@@ -73,6 +89,7 @@ export async function resolveDamage(id, formData) {
 
   const data = parsed.data
   let error = null
+  let resolvedAssetId = null
   const client = await pool.connect()
 
   try {
@@ -88,6 +105,8 @@ export async function resolveDamage(id, formData) {
     } else if (damage.rows[0].is_resolved) {
       error = 'Kerusakan ini sudah diselesaikan sebelumnya.'
     } else {
+      resolvedAssetId = damage.rows[0].asset_id
+
       await client.query(
         `UPDATE damages SET is_resolved = TRUE, resolved_date = CURRENT_DATE,
            repair_cost = $1, resolution_notes = $2 WHERE id = $3`,
@@ -124,6 +143,19 @@ export async function resolveDamage(id, formData) {
 
   await client.query('COMMIT')
   client.release()
+
+  await auditLog({
+    userId: session.user.id,
+    action: 'resolve',
+    entity: 'damage',
+    entityId: id,
+    oldValues: { is_resolved: false, asset_id: resolvedAssetId },
+    newValues: {
+      is_resolved: true,
+      repair_cost: data.repair_cost ?? 0,
+      resolution_notes: data.resolution_notes ?? null,
+    },
+  })
 
   revalidatePath('/damages')
   revalidatePath(`/damages/${id}`)
