@@ -6,7 +6,6 @@ import { hash } from 'bcryptjs'
 import pool from '@/lib/db'
 import { requireRole, formToObject, flash, errorMessage } from '@/lib/action-utils'
 import { userCreateSchema, userUpdateSchema } from '@/lib/validation'
-import { auditLog } from '@/lib/audit'
 
 async function otherActiveAdminsCount(excludeId) {
   const result = await pool.query(
@@ -26,28 +25,18 @@ export async function createUser(formData) {
 
   const data = parsed.data
   let error = null
-  let userId = null
 
   try {
     const passwordHash = await hash(data.password, 10)
-    const result = await pool.query(
-      'INSERT INTO users (name, email, password_hash, role, phone) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-      [data.name, data.email, passwordHash, data.role, data.phone ?? null]
+    await pool.query(
+      'INSERT INTO users (name, email, password_hash, role, phone, location_id) VALUES ($1, $2, $3, $4, $5, $6)',
+      [data.name, data.email, passwordHash, data.role, data.phone ?? null, data.location_id ?? null]
     )
-    userId = result.rows[0].id
   } catch (err) {
     error = errorMessage(err)
   }
 
   if (error) redirect(flash('/users', 'error', error))
-
-  await auditLog({
-    userId: session.user.id,
-    action: 'user',
-    entity: 'user',
-    entityId: userId,
-    newValues: { name: data.name, email: data.email, role: data.role, phone: data.phone },
-  })
 
   revalidatePath('/users')
   redirect(flash('/users', 'success', 'User berhasil ditambahkan.'))
@@ -81,25 +70,14 @@ export async function updateUser(id, formData) {
     } else if (data.password) {
       const passwordHash = await hash(data.password, 10)
       await pool.query(
-        'UPDATE users SET name = $1, role = $2, phone = $3, password_hash = $4, updated_at = NOW() WHERE id = $5',
-        [data.name, data.role, data.phone ?? null, passwordHash, id]
+        'UPDATE users SET name = $1, role = $2, phone = $3, location_id = $4, password_hash = $5, updated_at = NOW() WHERE id = $6',
+        [data.name, data.role, data.phone ?? null, data.location_id ?? null, passwordHash, id]
       )
     } else {
       await pool.query(
-        'UPDATE users SET name = $1, role = $2, phone = $3, updated_at = NOW() WHERE id = $4',
-        [data.name, data.role, data.phone ?? null, id]
+        'UPDATE users SET name = $1, role = $2, phone = $3, location_id = $4, updated_at = NOW() WHERE id = $5',
+        [data.name, data.role, data.phone ?? null, data.location_id ?? null, id]
       )
-    }
-
-    if (!error) {
-      await auditLog({
-        userId: session.user.id,
-        action: 'user',
-        entity: 'user',
-        entityId: id,
-        oldValues: target.rows[0],
-        newValues: { name: data.name, role: data.role, phone: data.phone },
-      })
     }
   } catch (err) {
     error = errorMessage(err)
@@ -136,15 +114,6 @@ export async function setUserActive(id, active) {
         active,
         id,
       ])
-
-      await auditLog({
-        userId: session.user.id,
-        action: active ? 'user_activate' : 'user_deactivate',
-        entity: 'user',
-        entityId: id,
-        oldValues: target.rows[0],
-        newValues: { is_active: active },
-      })
     }
   } catch (err) {
     error = errorMessage(err)

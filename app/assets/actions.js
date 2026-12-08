@@ -5,8 +5,7 @@ import { revalidatePath } from 'next/cache'
 import pool from '@/lib/db'
 import crypto from 'crypto'
 import { requireRole, formToObject, flash, errorMessage } from '@/lib/action-utils'
-import { assetSchema } from '@/lib/validation'
-import { auditLog } from '@/lib/audit'
+import { assetSchema, assetMoveSchema } from '@/lib/validation'
 
 const WRITE_ROLES = ['admin', 'laboran']
 
@@ -58,13 +57,6 @@ export async function createAsset(formData) {
 
   revalidatePath('/assets')
   revalidatePath('/dashboard')
-  await auditLog({
-    userId: session.user.id,
-    action: 'create',
-    entity: 'asset',
-    entityId: data.asset_code,
-    newValues: { name: data.name, condition: data.condition, location_id: data.location_id },
-  })
   redirect(flash('/assets', 'success', 'Aset berhasil ditambahkan.'))
 }
 
@@ -128,18 +120,77 @@ export async function updateAsset(id, formData) {
   await client.query('COMMIT')
   client.release()
 
-  await auditLog({
-    userId: session.user.id,
-    action: 'update',
-    entity: 'asset',
-    entityId: id,
-    oldValues: current.rows[0],
-    newValues: { ...data, location_id: data.location_id ?? null },
-  })
-
   revalidatePath('/assets')
   revalidatePath(`/assets/${id}`)
   redirect(flash(`/assets/${id}`, 'success', 'Aset berhasil diperbarui.'))
+}
+
+export async function moveAsset(id, formData) {
+  const session = await requireRole(WRITE_ROLES)
+
+  const parsed = assetMoveSchema.safeParse(formToObject(formData))
+  if (!parsed.success) {
+    redirect(flash(`/assets/${id}`, 'error', errorMessage(parsed.error)))
+  }
+
+  const data = parsed.data
+  let error = null
+  let oldLocationId = null
+  const client = await pool.connect()
+
+  try {
+    await client.query('BEGIN')
+
+    const asset = await client.query(
+      'SELECT location_id FROM assets WHERE id = $1 FOR UPDATE',
+      [id]
+    )
+
+    if (!asset.rows[0]) {
+      error = 'Aset tidak ditemukan.'
+    } else {
+      oldLocationId = asset.rows[0].location_id
+
+      if (oldLocationId === data.location_id) {
+        error = 'Lokasi tujuan sama dengan lokasi aset saat ini.'
+      } else {
+        const location = await client.query(
+          'SELECT name FROM locations WHERE id = $1',
+          [data.location_id]
+        )
+
+        if (!location.rows[0]) {
+          error = 'Lokasi tujuan tidak ditemukan.'
+        } else {
+          await client.query(
+            'UPDATE assets SET location_id = $1, updated_at = NOW() WHERE id = $2',
+            [data.location_id, id]
+          )
+          await client.query(
+            `INSERT INTO asset_location_history (asset_id, from_location_id, to_location_id, moved_by, reason)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [id, oldLocationId, data.location_id, session.user.id, data.reason]
+          )
+        }
+      }
+    }
+  } catch (err) {
+    error = errorMessage(err)
+  }
+
+  if (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    client.release()
+    redirect(flash(`/assets/${id}`, 'error', error))
+  }
+
+  await client.query('COMMIT')
+  client.release()
+
+  revalidatePath('/assets')
+  revalidatePath(`/assets/${id}`)
+  revalidatePath('/locations')
+  redirect(flash(`/assets/${id}`, 'success', 'Lokasi aset berhasil dipindahkan.'))
 }
 
 export async function deleteAsset(id) {
@@ -164,18 +215,8 @@ export async function deleteAsset(id) {
         'Aset memiliki riwayat peminjaman/kerusakan/pemeliharaan sehingga tidak boleh dihapus. ' +
         'Ubah kondisi aset menjadi "Dihapuskan" untuk mengarsipkannya.'
     } else {
-      const asset = await pool.query('SELECT * FROM assets WHERE id = $1', [id])
       const result = await pool.query('DELETE FROM assets WHERE id = $1', [id])
       if (result.rowCount === 0) error = 'Aset tidak ditemukan.'
-      else {
-        await auditLog({
-          userId: session.user.id,
-          action: 'delete',
-          entity: 'asset',
-          entityId: id,
-          oldValues: asset.rows[0] ?? null,
-        })
-      }
     }
   } catch (err) {
     error = errorMessage(err)

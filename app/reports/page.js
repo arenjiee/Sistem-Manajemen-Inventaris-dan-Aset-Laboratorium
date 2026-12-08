@@ -4,21 +4,29 @@ import pool from '@/lib/db'
 import Nav from '@/components/Nav'
 import ExportButton from '@/components/ExportButton'
 import StatusBadge from '@/components/StatusBadge'
+import { getLabScope } from '@/lib/scope'
 
 export default async function ReportsPage() {
   const session = await getServerSession(authOptions)
+  const labId = getLabScope(session.user)
+  const params = labId ? [labId] : []
 
-  const conditionResult = await pool.query(`
-    SELECT condition, COUNT(*) as count FROM assets GROUP BY condition
-  `)
+  const conditionResult = await pool.query(
+    `SELECT a.condition, COUNT(*) as count
+     FROM assets a
+     ${labId ? 'WHERE a.location_id = $1' : ''}
+     GROUP BY a.condition`,
+    params
+  )
 
-  const depreciationResult = await pool.query(`
-    SELECT asset_code, name, acquisition_cost, residual_value,
-           useful_life_years, acquisition_date
-    FROM assets
-    WHERE acquisition_date IS NOT NULL
-    ORDER BY acquisition_cost DESC
-  `)
+  const depreciationResult = await pool.query(
+    `SELECT a.asset_code, a.name, a.acquisition_cost, a.residual_value,
+            a.useful_life_years, a.acquisition_date
+     FROM assets a
+     WHERE a.acquisition_date IS NOT NULL${labId ? ' AND a.location_id = $1' : ''}
+     ORDER BY a.acquisition_cost DESC`,
+    params
+  )
 
   const depreciationRows = depreciationResult.rows.map((asset) => {
     const cost = parseFloat(asset.acquisition_cost)

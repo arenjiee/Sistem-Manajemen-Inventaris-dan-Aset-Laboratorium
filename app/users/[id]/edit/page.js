@@ -17,10 +17,13 @@ export default async function EditUserPage({ params, searchParams }) {
   const { id } = await params
   const sp = await searchParams
 
-  const result = await pool.query(
-    'SELECT id, name, email, role, phone, is_active FROM users WHERE id = $1',
-    [id]
-  )
+  const [result, locations] = await Promise.all([
+    pool.query(
+      'SELECT id, name, email, role, phone, is_active, location_id FROM users WHERE id = $1',
+      [id]
+    ),
+    pool.query('SELECT id, name FROM locations ORDER BY name'),
+  ])
 
   if (result.rows.length === 0) return notFound()
   const user = result.rows[0]
@@ -59,6 +62,20 @@ export default async function EditUserPage({ params, searchParams }) {
             <div>
               <label className="block text-sm font-medium text-brand-navy mb-1">Telepon</label>
               <input name="phone" defaultValue={user.phone || ''} className={inputClass} />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-brand-navy mb-1">Lokasi Lab</label>
+              <select name="location_id" defaultValue={user.location_id || ''} className={inputClass}>
+                <option value="">- Tidak ada -</option>
+                {locations.rows.map((loc) => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.name}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-gray-500">
+                Kepala lab/laboran hanya melihat data pada lab ini.
+              </p>
             </div>
           </div>
           <div>

@@ -8,6 +8,7 @@ import FilterBar from '@/components/FilterBar'
 import Pagination from '@/components/Pagination'
 import StatusBadge from '@/components/StatusBadge'
 import { maintenanceStatusLabels, maintenanceTypeLabels } from '@/lib/labels'
+import { getLabScope } from '@/lib/scope'
 import { formatDate } from '@/lib/format'
 import {
   PageHeader,
@@ -34,8 +35,13 @@ export default async function MaintenancePage({ searchParams }) {
   const type = Object.hasOwn(maintenanceTypeLabels, sp?.type) ? sp.type : ''
   const offset = (page - 1) * PAGE_SIZE
 
+  const labId = getLabScope(session.user)
   const params = []
   const conds = []
+  if (labId) {
+    params.push(labId)
+    conds.push(`a.location_id = $${params.length}`)
+  }
   if (q) {
     params.push(`%${q}%`)
     const n = params.length

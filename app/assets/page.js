@@ -8,6 +8,7 @@ import FilterBar from '@/components/FilterBar'
 import Pagination from '@/components/Pagination'
 import StatusBadge from '@/components/StatusBadge'
 import { conditionLabels } from '@/lib/labels'
+import { getLabScope } from '@/lib/scope'
 import {
   PageHeader,
   TableWrap,
@@ -36,8 +37,13 @@ export default async function AssetsPage({ searchParams }) {
   const locationId = UUID_RE.test(String(sp?.location || '')) ? String(sp.location) : ''
   const offset = (page - 1) * PAGE_SIZE
 
+  const labId = getLabScope(session.user)
   const params = []
   const conds = []
+  if (labId) {
+    params.push(labId)
+    conds.push(`a.location_id = $${params.length}`)
+  }
   if (q) {
     params.push(`%${q}%`)
     conds.push(`(a.asset_code ILIKE $${params.length} OR a.name ILIKE $${params.length})`)
@@ -81,9 +87,11 @@ export default async function AssetsPage({ searchParams }) {
       <Nav user={session.user} />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-8 lg:py-8">
         <PageHeader title="Daftar Aset">
-          <Link href="/loans/new" className={secondaryBtn}>
-            Ajukan Peminjaman
-          </Link>
+          {session.user.role !== 'admin' && (
+            <Link href="/loans/new" className={secondaryBtn}>
+              Ajukan Peminjaman
+            </Link>
+          )}
           {['admin', 'laboran'].includes(session.user.role) && (
             <Link href="/assets/new" className={primaryBtn}>
               + Tambah Aset

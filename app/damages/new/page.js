@@ -3,10 +3,16 @@ import Nav from '@/components/Nav'
 import Link from 'next/link'
 import Flash from '@/components/Flash'
 import DamageForm from '@/components/DamageForm'
-import { requireSession } from '@/lib/action-utils'
+import { redirect } from 'next/navigation'
+import { requireSession, flash } from '@/lib/action-utils'
 
 export default async function NewDamagePage({ searchParams }) {
   const session = await requireSession()
+
+  if (session.user.role === 'admin') {
+    redirect(flash('/damages', 'error', 'Admin tidak dapat melaporkan kerusakan.'))
+  }
+
   const sp = await searchParams
 
   const assets = await pool.query('SELECT id, asset_code, name, condition FROM assets ORDER BY name')

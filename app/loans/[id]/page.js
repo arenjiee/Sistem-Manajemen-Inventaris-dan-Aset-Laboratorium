@@ -9,13 +9,29 @@ import SubmitButton from '@/components/SubmitButton'
 import { effectiveLoanStatus } from '@/lib/loans'
 import StatusBadge from '@/components/StatusBadge'
 import { formatDate } from '@/lib/format'
+import { inputClass, labelClass } from '@/components/ui'
 import {
   approveLoan,
   rejectLoan,
   returnLoan,
   markLoanBorrowed,
   cancelLoan,
+  extendLoan,
 } from '@/app/loans/actions'
+
+const CONDITION_OPTIONS = [
+  ['baik', 'Baik'],
+  ['rusak_ringan', 'Rusak Ringan'],
+  ['rusak_berat', 'Rusak Berat'],
+  ['hilang', 'Hilang'],
+  ['dihapuskan', 'Dihapuskan'],
+]
+
+function addDays(value, days) {
+  const base = new Date(`${formatDate(value)}T00:00:00`)
+  base.setDate(base.getDate() + days)
+  return formatDate(base)
+}
 
 export default async function LoanDetailPage({ params, searchParams }) {
   const session = await getServerSession(authOptions)
@@ -23,7 +39,7 @@ export default async function LoanDetailPage({ params, searchParams }) {
   const sp = await searchParams
 
   const result = await pool.query(`
-    SELECT l.*, a.name as asset_name, a.asset_code,
+    SELECT l.*, a.name as asset_name, a.asset_code, a.condition as asset_condition,
            u.name as borrower_name, ap.name as approver_name
     FROM loans l
     JOIN assets a ON l.asset_id = a.id
@@ -87,16 +103,17 @@ export default async function LoanDetailPage({ params, searchParams }) {
               </>
             )}
 
-            {loan.status === 'diajukan' && (isOwner || session.user.role === 'admin') && (
-              <form action={cancelLoan.bind(null, id)}>
-                <SubmitButton
-                  className="bg-gray-600 text-white px-4 py-2 rounded-xl hover:bg-gray-700 disabled:opacity-50"
-                  pendingText="Memproses..."
-                >
-                  Batalkan Pengajuan
-                </SubmitButton>
-              </form>
-            )}
+            {['diajukan', 'disetujui'].includes(loan.status) &&
+              (isOwner || session.user.role === 'admin') && (
+                <form action={cancelLoan.bind(null, id)}>
+                  <SubmitButton
+                    className="bg-gray-600 text-white px-4 py-2 rounded-xl hover:bg-gray-700 disabled:opacity-50"
+                    pendingText="Memproses..."
+                  >
+                    Batalkan Peminjaman
+                  </SubmitButton>
+                </form>
+              )}
 
             {loan.status === 'disetujui' && isOperator && (
               <form action={markLoanBorrowed.bind(null, id)}>
@@ -108,19 +125,78 @@ export default async function LoanDetailPage({ params, searchParams }) {
                 </SubmitButton>
               </form>
             )}
-
-            {['dipinjam', 'terlambat'].includes(status) && isOperator && (
-              <form action={returnLoan.bind(null, id)}>
-                <SubmitButton
-                  className="bg-brand-blue text-white px-4 py-2 rounded-xl hover:bg-brand-navy disabled:opacity-50"
-                  pendingText="Memproses..."
-                >
-                  Proses Pengembalian
-                </SubmitButton>
-              </form>
-            )}
           </div>
         </div>
+
+        {['disetujui', 'dipinjam'].includes(loan.status) &&
+          (isOwner || session.user.role === 'admin') && (
+            <div className="mt-6 bg-white rounded-xl border border-brand-ice/60 shadow-sm p-6">
+              <h2 className="font-semibold text-lg text-brand-navy mb-1">Perpanjang Peminjaman</h2>
+              <p className="text-sm text-gray-500 mb-4">
+                Tanggal kembali saat ini: <strong>{formatDate(loan.expected_return_date)}</strong>.
+                Pilih tanggal baru setelah tanggal tersebut.
+              </p>
+              <form action={extendLoan.bind(null, id)} className="flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="flex-1">
+                  <label htmlFor="expected_return_date" className={labelClass}>
+                    Tanggal Kembali Baru *
+                  </label>
+                  <input
+                    id="expected_return_date"
+                    name="expected_return_date"
+                    type="date"
+                    required
+                    min={addDays(loan.expected_return_date, 1)}
+                    defaultValue={addDays(loan.expected_return_date, 7)}
+                    className={inputClass}
+                  />
+                </div>
+                <SubmitButton pendingText="Menyimpan...">Simpan Perpanjangan</SubmitButton>
+              </form>
+            </div>
+          )}
+
+        {['dipinjam', 'terlambat'].includes(status) && isOperator && (
+          <div className="mt-6 bg-white rounded-xl border border-brand-ice/60 shadow-sm p-6">
+            <h2 className="font-semibold text-lg text-brand-navy mb-1">Proses Pengembalian</h2>
+            <p className="text-sm text-gray-500 mb-4">
+              Perbarui kondisi aset saat dikembalikan. Aset dengan kondisi baik atau rusak ringan
+              akan otomatis tersedia kembali.
+            </p>
+            <form action={returnLoan.bind(null, id)} className="space-y-4">
+              <div>
+                <label htmlFor="condition" className={labelClass}>
+                  Kondisi Aset Saat Kembali *
+                </label>
+                <select
+                  id="condition"
+                  name="condition"
+                  required
+                  defaultValue={loan.asset_condition || 'baik'}
+                  className={inputClass}
+                >
+                  {CONDITION_OPTIONS.map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="notes" className={labelClass}>
+                  Catatan Pengembalian
+                </label>
+                <textarea
+                  id="notes"
+                  name="notes"
+                  rows={3}
+                  maxLength={1000}
+                  placeholder="Opsional, misalnya kelengkapan aksesoris atau catatan kerusakan."
+                  className={inputClass}
+                />
+              </div>
+              <SubmitButton pendingText="Memproses...">Proses Pengembalian</SubmitButton>
+            </form>
+          </div>
+        )}
       </main>
     </div>
   )

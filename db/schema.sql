@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS locations (
     created_at TIMESTAMP DEFAULT NOW()
 );
 
+-- Relasi user ke lokasi lab. Dipakai untuk membatasi data kepala lab & laboran
+-- agar hanya melihat aset dan aktivitas di lab yang menjadi tanggung jawabnya.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS location_id UUID REFERENCES locations(id) ON DELETE SET NULL;
+
 -- Assets (Aset Utama)
 CREATE TABLE IF NOT EXISTS assets (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -192,3 +196,4 @@ CREATE INDEX IF NOT EXISTS idx_damages_asset ON damages(asset_id);
 CREATE INDEX IF NOT EXISTS idx_maintenances_asset ON maintenances(asset_id);
 CREATE INDEX IF NOT EXISTS idx_maintenances_status ON maintenances(status);
 CREATE INDEX IF NOT EXISTS idx_location_history_asset ON asset_location_history(asset_id);
+CREATE INDEX IF NOT EXISTS idx_users_location ON users(location_id);

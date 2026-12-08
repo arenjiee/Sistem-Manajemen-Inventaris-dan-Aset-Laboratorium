@@ -8,6 +8,7 @@ import FilterBar from '@/components/FilterBar'
 import Pagination from '@/components/Pagination'
 import StatusBadge from '@/components/StatusBadge'
 import { damageStatusLabels, severityLabels } from '@/lib/labels'
+import { getLabScope } from '@/lib/scope'
 import { formatDate } from '@/lib/format'
 import {
   PageHeader,
@@ -34,8 +35,13 @@ export default async function DamagesPage({ searchParams }) {
   const severity = Object.hasOwn(severityLabels, sp?.severity) ? sp.severity : ''
   const offset = (page - 1) * PAGE_SIZE
 
+  const labId = getLabScope(session.user)
   const params = []
   const conds = []
+  if (labId) {
+    params.push(labId)
+    conds.push(`a.location_id = $${params.length}`)
+  }
   if (q) {
     params.push(`%${q}%`)
     const n = params.length
@@ -76,9 +82,11 @@ export default async function DamagesPage({ searchParams }) {
       <Nav user={session.user} />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-8 lg:py-8">
         <PageHeader title="Pencatatan Kerusakan">
-          <Link href="/damages/new" className={primaryBtn}>
-            + Laporkan Kerusakan
-          </Link>
+          {session.user.role !== 'admin' && (
+            <Link href="/damages/new" className={primaryBtn}>
+              + Laporkan Kerusakan
+            </Link>
+          )}
         </PageHeader>
 
         <FilterBar

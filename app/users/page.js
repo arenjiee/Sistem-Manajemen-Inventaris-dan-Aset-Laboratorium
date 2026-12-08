@@ -20,9 +20,16 @@ export default async function UsersPage({ searchParams }) {
   }
 
   const sp = await searchParams
-  const result = await pool.query(
-    'SELECT id, name, email, role, phone, is_active, created_at FROM users ORDER BY created_at'
-  )
+  const [result, locations] = await Promise.all([
+    pool.query(`
+      SELECT u.id, u.name, u.email, u.role, u.phone, u.is_active, u.created_at,
+             u.location_id, l.name AS location_name
+      FROM users u
+      LEFT JOIN locations l ON u.location_id = l.id
+      ORDER BY u.created_at
+    `),
+    pool.query('SELECT id, name FROM locations ORDER BY name'),
+  ])
 
   return (
     <div className="min-h-screen bg-[#F4F9FC] lg:pl-64">
@@ -60,6 +67,20 @@ export default async function UsersPage({ searchParams }) {
               <label className="block text-sm font-medium text-brand-navy mb-1">Telepon</label>
               <input name="phone" className={inputClass} />
             </div>
+            <div>
+              <label className="block text-sm font-medium text-brand-navy mb-1">Lokasi Lab</label>
+              <select name="location_id" className={inputClass} defaultValue="">
+                <option value="">- Tidak ada -</option>
+                {locations.rows.map((loc) => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.name}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-gray-500">
+                Kepala lab/laboran hanya melihat data pada lab ini.
+              </p>
+            </div>
           </div>
           <SubmitButton pendingText="Menyimpan...">+ Tambah User</SubmitButton>
         </form>
@@ -71,6 +92,7 @@ export default async function UsersPage({ searchParams }) {
                 <th className="text-left px-4 py-3 font-semibold whitespace-nowrap">Nama</th>
                 <th className="text-left px-4 py-3 font-semibold whitespace-nowrap">Email</th>
                 <th className="text-left px-4 py-3 font-semibold whitespace-nowrap">Role</th>
+                <th className="text-left px-4 py-3 font-semibold whitespace-nowrap">Lokasi Lab</th>
                 <th className="text-left px-4 py-3 font-semibold whitespace-nowrap">Telepon</th>
                 <th className="text-left px-4 py-3 font-semibold whitespace-nowrap">Status</th>
                 <th className="text-left px-4 py-3 font-semibold whitespace-nowrap">Aksi</th>
@@ -89,6 +111,7 @@ export default async function UsersPage({ searchParams }) {
                   <td className="px-4 py-3">
                     <StatusBadge type="role" value={user.role} />
                   </td>
+                  <td className="px-4 py-3">{user.location_name || '-'}</td>
                   <td className="px-4 py-3">{user.phone || '-'}</td>
                   <td className="px-4 py-3">
                     <span className={`px-2 py-1 rounded-full text-xs ${

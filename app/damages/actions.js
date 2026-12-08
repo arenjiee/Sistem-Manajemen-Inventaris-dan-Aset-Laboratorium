@@ -5,10 +5,13 @@ import { revalidatePath } from 'next/cache'
 import pool from '@/lib/db'
 import { requireRole, requireSession, formToObject, flash, errorMessage } from '@/lib/action-utils'
 import { damageSchema, damageResolutionSchema } from '@/lib/validation'
-import { auditLog } from '@/lib/audit'
 
 export async function createDamage(formData) {
   const session = await requireSession()
+
+  if (session.user.role === 'admin') {
+    redirect(flash('/damages', 'error', 'Admin tidak dapat melaporkan kerusakan.'))
+  }
 
   const parsed = damageSchema.safeParse(formToObject(formData))
   if (!parsed.success) {
@@ -22,10 +25,9 @@ export async function createDamage(formData) {
   try {
     await client.query('BEGIN')
 
-    const damageResult = await client.query(
+    await client.query(
       `INSERT INTO damages (asset_id, reported_by, severity, description)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id`,
+       VALUES ($1, $2, $3, $4)`,
       [data.asset_id, session.user.id, data.severity, data.description]
     )
 
@@ -54,18 +56,6 @@ export async function createDamage(formData) {
 
   await client.query('COMMIT')
   client.release()
-
-  await auditLog({
-    userId: session.user.id,
-    action: 'report',
-    entity: 'damage',
-    entityId: damageResult.rows[0].id,
-    newValues: {
-      asset_id: data.asset_id,
-      severity: data.severity,
-      description: data.description,
-    },
-  })
 
   revalidatePath('/damages')
   revalidatePath('/assets')
@@ -134,18 +124,6 @@ export async function resolveDamage(id, formData) {
 
   await client.query('COMMIT')
   client.release()
-
-  await auditLog({
-    userId: session.user.id,
-    action: 'resolve',
-    entity: 'damage',
-    entityId: id,
-    newValues: {
-      is_resolved: true,
-      repair_cost: data.repair_cost,
-      resolution_notes: data.resolution_notes,
-    },
-  })
 
   revalidatePath('/damages')
   revalidatePath(`/damages/${id}`)

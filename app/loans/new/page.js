@@ -1,13 +1,21 @@
 import pool from '@/lib/db'
 import Nav from '@/components/Nav'
 import Link from 'next/link'
+import { redirect } from 'next/navigation'
 import Flash from '@/components/Flash'
 import LoanForm from '@/components/LoanForm'
-import { requireSession } from '@/lib/action-utils'
+import { requireSession, flash } from '@/lib/action-utils'
 import { todayString, addDaysString } from '@/lib/format'
 
 export default async function NewLoanPage({ searchParams }) {
   const session = await requireSession()
+
+  if (session.user.role === 'admin') {
+    redirect(
+      flash('/loans', 'error', 'Admin tidak dapat mengajukan peminjaman. Gunakan akun peminjam.')
+    )
+  }
+
   const sp = await searchParams
 
   const assets = await pool.query(`

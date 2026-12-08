@@ -26,6 +26,12 @@ const actionLabels = {
   user_deactivate: 'Nonaktifkan User',
 }
 
+function formatJson(value) {
+  if (value === null || value === undefined) return '-'
+  const text = typeof value === 'string' ? value : JSON.stringify(value)
+  return text.length > 80 ? `${text.slice(0, 80)}...` : text
+}
+
 export default async function AuditLogsPage({ searchParams }) {
   const session = await getServerSession(authOptions)
 
@@ -103,8 +109,8 @@ export default async function AuditLogsPage({ searchParams }) {
                   </td>
                   <td className="px-4 py-3">{row.entity}</td>
                   <td className="px-4 py-3 font-mono text-xs">{row.entity_id || '-'}</td>
-                  <td className="px-4 py-3 text-xs">{row.old_values || '-'}</td>
-                  <td className="px-4 py-3 text-xs">{row.new_values || '-'}</td>
+                  <td className="px-4 py-3 text-xs">{formatJson(row.old_values)}</td>
+                  <td className="px-4 py-3 text-xs">{formatJson(row.new_values)}</td>
                 </tr>
               ))}
             </tbody>

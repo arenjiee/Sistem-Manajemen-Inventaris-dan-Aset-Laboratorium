@@ -8,9 +8,11 @@ import Link from 'next/link'
 import Flash from '@/components/Flash'
 import AssetQR from '@/components/AssetQR'
 import ConfirmSubmitButton from '@/components/ConfirmSubmitButton'
-import { deleteAsset } from '@/app/assets/actions'
+import SubmitButton from '@/components/SubmitButton'
+import { deleteAsset, moveAsset } from '@/app/assets/actions'
 import { formatDate, formatDateTime } from '@/lib/format'
 import StatusBadge from '@/components/StatusBadge'
+import { inputClass, labelClass } from '@/components/ui'
 
 
 export default async function AssetDetailPage({ params, searchParams }) {
@@ -30,7 +32,7 @@ export default async function AssetDetailPage({ params, searchParams }) {
 
   const asset = result.rows[0]
 
-  const [historyResult, activeLoanResult] = await Promise.all([
+  const [historyResult, activeLoanResult, locationsResult] = await Promise.all([
     pool.query(`
       SELECT h.moved_at, h.reason, fl.name AS from_name, tl.name AS to_name, u.name AS moved_by_name
       FROM asset_location_history h
@@ -49,9 +51,11 @@ export default async function AssetDetailPage({ params, searchParams }) {
       ORDER BY l.created_at DESC
       LIMIT 1
     `, [id]),
+    pool.query('SELECT id, name FROM locations ORDER BY name'),
   ])
 
   const activeLoan = activeLoanResult.rows[0]
+  const locations = locationsResult.rows
 
   const yearsOwned = asset.acquisition_date
     ? (Date.now() - new Date(asset.acquisition_date).getTime()) / (365.25 * 24 * 60 * 60 * 1000)
@@ -90,7 +94,7 @@ export default async function AssetDetailPage({ params, searchParams }) {
         <Flash error={sp?.error} success={sp?.success} />
 
         <div className="flex flex-wrap gap-2 mb-6">
-          {canBorrow && (
+          {canBorrow && session.user.role !== 'admin' && (
             <Link
               href={`/loans/new?asset=${asset.id}`}
               className="bg-green-600 text-white px-4 py-2 rounded-xl hover:bg-green-700"
@@ -209,6 +213,53 @@ export default async function AssetDetailPage({ params, searchParams }) {
             />
           </div>
         </div>
+
+        {['admin', 'laboran'].includes(session.user.role) && (
+          <div className="mt-6 bg-white rounded-xl border border-brand-ice/60 shadow-sm p-6">
+            <h2 className="font-semibold text-lg text-brand-navy mb-1">Pindah Lokasi Aset</h2>
+            <p className="text-sm text-gray-500 mb-4">
+              Lokasi saat ini: <strong>{asset.location_name || 'Belum ditentukan'}</strong>.
+              Perpindahan akan tercatat pada riwayat lokasi.
+            </p>
+            {locations.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                Belum ada data lokasi. Tambahkan lokasi terlebih dahulu.
+              </p>
+            ) : (
+              <form action={moveAsset.bind(null, asset.id)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="location_id" className={labelClass}>
+                    Lokasi Tujuan *
+                  </label>
+                  <select id="location_id" name="location_id" required defaultValue="" className={inputClass}>
+                    <option value="" disabled>-- Pilih Lokasi --</option>
+                    {locations
+                      .filter((location) => location.id !== asset.location_id)
+                      .map((location) => (
+                        <option key={location.id} value={location.id}>{location.name}</option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="reason" className={labelClass}>
+                    Alasan Perpindahan *
+                  </label>
+                  <input
+                    id="reason"
+                    name="reason"
+                    required
+                    maxLength={500}
+                    placeholder="Misalnya: dipindah ke lab jaringan"
+                    className={inputClass}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <SubmitButton pendingText="Memindahkan...">Pindahkan Aset</SubmitButton>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
 
         <div className="mt-6 bg-white rounded-xl border border-brand-ice/60 shadow-sm p-6">
           <h2 className="font-semibold text-lg mb-4">Riwayat Perpindahan Lokasi</h2>

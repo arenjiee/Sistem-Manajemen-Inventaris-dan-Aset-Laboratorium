@@ -9,6 +9,7 @@ import Pagination from '@/components/Pagination'
 import StatusBadge from '@/components/StatusBadge'
 import { effectiveLoanStatus } from '@/lib/loans'
 import { loanStatusLabels } from '@/lib/labels'
+import { getLabScope } from '@/lib/scope'
 import { formatDate } from '@/lib/format'
 import {
   PageHeader,
@@ -47,6 +48,7 @@ export default async function LoansPage({ searchParams }) {
   const offset = (page - 1) * PAGE_SIZE
 
   const isBorrower = session.user.role === 'peminjam'
+  const labId = getLabScope(session.user)
   const params = []
 
   const baseQuery = `
@@ -60,6 +62,10 @@ export default async function LoansPage({ searchParams }) {
   if (isBorrower) {
     params.push(session.user.id)
     conds.push(`l.borrower_id = $${params.length}`)
+  }
+  if (labId) {
+    params.push(labId)
+    conds.push(`a.location_id = $${params.length}`)
   }
   if (q) {
     params.push(`%${q}%`)
@@ -102,9 +108,11 @@ export default async function LoansPage({ searchParams }) {
       <Nav user={session.user} />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-8 lg:py-8">
         <PageHeader title="Peminjaman">
-          <Link href="/loans/new" className={primaryBtn}>
-            + Ajukan Peminjaman
-          </Link>
+          {session.user.role !== 'admin' && (
+            <Link href="/loans/new" className={primaryBtn}>
+              + Ajukan Peminjaman
+            </Link>
+          )}
         </PageHeader>
 
         <FilterBar

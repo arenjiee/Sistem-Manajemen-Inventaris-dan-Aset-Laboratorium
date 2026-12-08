@@ -149,7 +149,11 @@ export default function ScanPage() {
   }
 
   const canLoan =
-    result && !result.error && result.is_available && ['baik', 'rusak_ringan'].includes(result.condition)
+    result &&
+    !result.error &&
+    session?.user?.role !== 'admin' &&
+    result.is_available &&
+    ['baik', 'rusak_ringan'].includes(result.condition)
 
   return (
     <div className={`min-h-screen bg-[#F4F9FC] ${session ? 'lg:pl-64' : ''}`}>
@@ -251,12 +255,14 @@ export default function ScanPage() {
                       Ajukan Pinjam
                     </Link>
                   )}
-                  <Link
-                    href={`/damages/new?asset=${result.id}`}
-                    className="inline-flex items-center bg-red-50 text-red-700 font-medium px-4 py-2 rounded-xl hover:bg-red-100 transition-colors border border-red-200"
-                  >
-                    Laporkan Kerusakan
-                  </Link>
+                  {session?.user?.role !== 'admin' && (
+                    <Link
+                      href={`/damages/new?asset=${result.id}`}
+                      className="inline-flex items-center bg-red-50 text-red-700 font-medium px-4 py-2 rounded-xl hover:bg-red-100 transition-colors border border-red-200"
+                    >
+                      Laporkan Kerusakan
+                    </Link>
+                  )}
                 </div>
               </div>
             )}
